@@ -15,7 +15,7 @@ import struct
 import subprocess
 import tarfile
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 PACKAGE_ID = "com.ning.27banneranimation"
 PACKAGE_NAME = "27BannerAnimation"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -119,6 +119,7 @@ def build(scheme: str, out_dir: pathlib.Path):
 
     # 1. Compile BannerAnimation27.dylib
     tweak_out = dylib_dir / "BannerAnimation27.dylib"
+    roothide_link = ["-L", str(ROOT / "tools/stubs"), "-Wl,-needed-lroothide"] if scheme == "roothide" else []
     run([
         clang,
         "-isysroot", sdk,
@@ -136,6 +137,7 @@ def build(scheme: str, out_dir: pathlib.Path):
         "-framework", "CoreGraphics",
         "-framework", "CoreFoundation",
         "-framework", "Foundation",
+        *roothide_link,
         "-I", str(ROOT / "src"),
         str(ROOT / "src/NB27Banner.m"),
         str(ROOT / "src/NB27Compact.m"),

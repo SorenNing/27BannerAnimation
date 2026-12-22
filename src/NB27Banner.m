@@ -848,6 +848,21 @@ static void NB27StartDismissTimer(id self,SEL cmd) {
   else [threadState removeObjectForKey:NB27DismissScopeKey];
  }
 }
+static void NB27ReplaceMethod(Class cls,SEL sel,IMP replacement,IMP *original) {
+ if(!cls||!sel||!replacement)return;
+ NB27HookMessageFn hook=(NB27HookMessageFn)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
+ if(hook) { hook(cls,sel,replacement,original); return; }
+ Method method=class_getInstanceMethod(cls,sel);
+ if(!method)return;
+ IMP prev=method_getImplementation(method);
+ const char *types=method_getTypeEncoding(method);
+ if(class_addMethod(cls,sel,replacement,types)) {
+  if(original)*original=prev;
+ } else {
+  IMP old=method_setImplementation(method,replacement);
+  if(original)*original=old;
+ }
+}
 static BOOL NB27Hook(Class cls,NSString *name,IMP replacement,IMP *original,BOOL *done,NSUInteger objectArguments) {
  if(*done)return YES;if(!cls)return NO;SEL sel=NSSelectorFromString(name);
  Method method=class_getInstanceMethod(cls,sel);if(!method)return NO;
@@ -857,9 +872,8 @@ static BOOL NB27Hook(Class cls,NSString *name,IMP replacement,IMP *original,BOOL
   char *type=method_copyArgumentType(method,(unsigned)i);valid=type&&type[0]=='@';free(type);
  }
  if(!valid){NSLog(@"[27banner] skipped incompatible ABI: %@",name);return NO;}
- NB27HookMessageFn hook=(NB27HookMessageFn)dlsym(RTLD_DEFAULT,"MSHookMessageEx");if(!hook)return NO;
  // Mark before hooking: retries must never store our replacement as original.
- *done=YES;hook(cls,sel,replacement,original);return YES;
+ *done=YES;NB27ReplaceMethod(cls,sel,replacement,original);return YES;
 }
 static void NB27Install(void) {
  if(NB27HooksComplete)return;
@@ -870,22 +884,21 @@ static void NB27Install(void) {
  Class bannerTransition=NSClassFromString(@"BNBannerTransitionAnimator");
  SEL durationSelector=NSSelectorFromString(@"transitionDuration:");
  if(!NB27BannerTransitionDurationDone&&bannerTransition&&NB27DurationABICompatible(bannerTransition,durationSelector)) {
-  NB27HookMessageFn hook=(NB27HookMessageFn)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
-  if(hook){NB27BannerTransitionDurationDone=YES;hook(bannerTransition,durationSelector,(IMP)NB27BannerTransitionDuration,(IMP *)&NB27OriginalBannerTransitionDuration);}
+  NB27BannerTransitionDurationDone=YES;
+  NB27ReplaceMethod(bannerTransition,durationSelector,(IMP)NB27BannerTransitionDuration,(IMP *)&NB27OriginalBannerTransitionDuration);
  }
- NB27HookMessageFn timerHook=(NB27HookMessageFn)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
- if(timerHook&&destination) {
+ if(destination) {
   if(!NB27DismissTimerDone) {
    Method method=class_getInstanceMethod(destination,NSSelectorFromString(@"_startDismissTimer"));
    if(method&&method_getNumberOfArguments(method)==2) {
     char *ret=method_copyReturnType(method);BOOL valid=ret&&ret[0]=='v';free(ret);
-    if(valid){NB27DismissTimerDone=YES;timerHook(destination,NSSelectorFromString(@"_startDismissTimer"),(IMP)NB27StartDismissTimer,(IMP *)&NB27OriginalStartDismissTimer);}
+    if(valid){NB27DismissTimerDone=YES;NB27ReplaceMethod(destination,NSSelectorFromString(@"_startDismissTimer"),(IMP)NB27StartDismissTimer,(IMP *)&NB27OriginalStartDismissTimer);}
    }
   }
   SEL timerSelector=NSSelectorFromString(@"_startTimerWithDelay:eventHandler:");
   if(!NB27StartTimerWithDelayDone&&NB27StartTimerABICompatible(destination,timerSelector)) {
    NB27StartTimerWithDelayDone=YES;
-   timerHook(destination,timerSelector,(IMP)NB27StartTimerWithDelay,(IMP *)&NB27OriginalStartTimerWithDelay);
+   NB27ReplaceMethod(destination,timerSelector,(IMP)NB27StartTimerWithDelay,(IMP *)&NB27OriginalStartTimerWithDelay);
   }
  }
  NB27Hook(CALayer.class,@"addAnimation:forKey:",(IMP)NB27AddHook,(IMP *)&NB27OriginalAdd,&layerDone,2);
