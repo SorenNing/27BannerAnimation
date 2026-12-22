@@ -13,8 +13,8 @@ on:
           - rootless
 
 jobs:
-  unit-tests:
-    runs-on: macos-latest
+  build:
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Run static checks and C11 unit tests
@@ -24,45 +24,27 @@ jobs:
             cc -std=c11 -O2 -Wall -Wextra -Werror "tests/test_${test}.c" -lm -o "$RUNNER_TEMP/banner-${test}-test"
             "$RUNNER_TEMP/banner-${test}-test"
           done
-
-  build-roothide:
-    needs: unit-tests
-    if: ${{ inputs.target == 'both' || inputs.target == 'roothide' }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
       - name: Build RootHide arm64e package
+        if: ${{ inputs.target == 'both' || inputs.target == 'roothide' }}
         run: python3 tools/build.py --scheme roothide --out dist-roothide
       - name: Upload RootHide arm64e artifact
+        if: ${{ inputs.target == 'both' || inputs.target == 'roothide' }}
         uses: actions/upload-artifact@v4
         with:
           name: 27BannerAnimation-roothide-arm64e
-          path: dist-roothide/*.deb
+          path: |
+            dist-roothide/*.deb
+            dist-roothide/verification-roothide.json
           if-no-files-found: error
-      - name: Upload RootHide verification
-        uses: actions/upload-artifact@v4
-        with:
-          name: 27BannerAnimation-roothide-verification
-          path: dist-roothide/verification-roothide.json
-          if-no-files-found: error
-
-  build-rootless:
-    needs: unit-tests
-    if: ${{ inputs.target == 'both' || inputs.target == 'rootless' }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
       - name: Build Rootless arm64 package
+        if: ${{ inputs.target == 'both' || inputs.target == 'rootless' }}
         run: python3 tools/build.py --scheme rootless --out dist-rootless
       - name: Upload Rootless arm64 artifact
+        if: ${{ inputs.target == 'both' || inputs.target == 'rootless' }}
         uses: actions/upload-artifact@v4
         with:
           name: 27BannerAnimation-rootless-arm64
-          path: dist-rootless/*.deb
-          if-no-files-found: error
-      - name: Upload Rootless verification
-        uses: actions/upload-artifact@v4
-        with:
-          name: 27BannerAnimation-rootless-verification
-          path: dist-rootless/verification-rootless.json
+          path: |
+            dist-rootless/*.deb
+            dist-rootless/verification-rootless.json
           if-no-files-found: error
