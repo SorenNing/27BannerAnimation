@@ -69,6 +69,7 @@ static NSString *const kNB27SAChanged = @"com.ning.27banneranimation/changed";
 - (void)resetSettings {
     NSArray<NSString *> *keys = @[
         @"BannerAnimationEnabled",
+        @"BannerOriginMode",
         @"BannerElasticity",
         @"BannerTransitionScale",
         @"BannerDwellScale"

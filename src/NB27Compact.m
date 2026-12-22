@@ -403,6 +403,9 @@ static void CompactSetOpacity(float opacity, NSTimeInterval duration) {
     }
 }
 static BOOL CompactShow(void) {
+    // Compact stroke overlay intentionally disabled; only clock anchor measurement is retained.
+    static volatile BOOL kShowCompactStroke = NO;
+    if (!kShowCompactStroke) return NO;
     if (!Window) {
         Window = [[NB27SACompactWindow alloc] initWithWindowScene:Scene];
         Window.frame = SceneBounds; Window.expectedScreen = ScreenBounds; Window.expectedScene = SceneBounds;

@@ -24,6 +24,7 @@ static void NB27Reload(void);
 static NSHashTable *NB27Sessions;
 static _Atomic NSUInteger NB27ActiveSessions = 0;
 static BOOL NB27UserEnabled=YES,NB27OriginalEnabled=NO,NB27ReduceMotion=NO,NB27HooksComplete=NO;
+static NSInteger NB27OriginMode=0; // 0 = Dynamic Island (top center), 1 = Original status-bar clock
 static double NB27Elasticity=1.0,NB27TransitionScale=1.0,NB27DwellScale=1.0;
 static BOOL NB27BannerTransitionDurationDone=NO;
 static BOOL NB27DismissTimerDone=NO,NB27StartTimerWithDelayDone=NO;
@@ -239,6 +240,35 @@ static BOOL NB27ModelScale(UIView *card,double *x,double *y) {
     !isfinite(t.m41)||!isfinite(t.m42)||t.m11<=.05||t.m22<=.05||t.m11>4||t.m22>4)return NO;
  *x=t.m11;*y=t.m22;return YES;
 }
+static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSize *outSize) {
+ UIWindow *win=card.window;UIView *parent=card.superview;
+ if(!win||!parent||!outOrigin||!outSize)return NO;
+ CGRect wb=win.bounds;
+ if(!isfinite(wb.size.width)||!isfinite(wb.size.height)||wb.size.width<100||wb.size.height<100)return NO;
+ UIEdgeInsets safe=win.safeAreaInsets;
+ BOOL portrait=wb.size.height>=wb.size.width;
+ // Dynamic Island pill sits centered at top: ~11pt top margin, ~36.67pt tall, ~126pt wide.
+ // Inset slightly (120x32) so start/end frames hide cleanly inside the black hardware pill.
+ CGFloat centerX=CGRectGetMidX(wb);
+ CGFloat centerY;
+ CGFloat pillW,pillH;
+ if(portrait&&safe.top>=50.0) {
+  centerY=29.33;
+  pillW=120.0;
+  pillH=32.0;
+ } else if(portrait&&safe.top>=36.0) {
+  centerY=fmax(18.0,safe.top*0.5);
+  pillW=120.0;
+  pillH=28.0;
+ } else {
+  centerY=fmax(16.0,safe.top*0.5);
+  pillW=112.0;
+  pillH=24.0;
+ }
+ *outOrigin=[parent convertPoint:CGPointMake(centerX,centerY) fromView:win];
+ *outSize=CGSizeMake(pillW,pillH);
+ return isfinite(outOrigin->x)&&isfinite(outOrigin->y);
+}
 static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
  double baseX,baseY;
  if(!card.superview||!card.window||!NB27ModelScale(card,&baseX,&baseY)) {
@@ -247,21 +277,28 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
  s.baseScaleX=baseX;s.baseScaleY=baseY;
  double w=CGRectGetWidth(card.bounds)*baseX,h=CGRectGetHeight(card.bounds)*baseY;
  s.compactScaleX=NB27MotionNodes[0][1];s.compactScaleY=NB27MotionNodes[0][2];
- s.compactDX=w*NB27MotionNodes[0][3];s.compactDY=h*NB27MotionNodes[0][4];
+ s.compactDX=(NB27OriginMode==0)?0.0:w*NB27MotionNodes[0][3];
+ s.compactDY=h*NB27MotionNodes[0][4];
  s.motionOriginReady=NO;
- CGPoint origin=CGPointZero;CGSize lineSize=CGSizeZero;
- NB27CompactAnchor anchor=s.timeAnchor;
- if(!anchor.valid)anchor=NB27CompactPrepareTimeAnchor(card);
- if(!NB27CompactOriginFromAnchor(card,anchor,&origin,&lineSize)) {
-  NB27Diagnostic(@"origin-fallback",anchor.valid?@"clock snapshot cannot map to banner":@"no visible status clock");return YES;
+ CGPoint origin=CGPointZero;CGSize pillSize=CGSizeZero;
+ if(NB27OriginMode==0) {
+  if(!NB27MeasureDynamicIslandOrigin(card,&origin,&pillSize)) {
+   NB27Diagnostic(@"origin-fallback",@"dynamic island origin unavailable");return YES;
+  }
+ } else {
+  NB27CompactAnchor anchor=s.timeAnchor;
+  if(!anchor.valid)anchor=NB27CompactPrepareTimeAnchor(card);
+  if(!NB27CompactOriginFromAnchor(card,anchor,&origin,&pillSize)) {
+   NB27Diagnostic(@"origin-fallback",anchor.valid?@"clock snapshot cannot map to banner":@"no visible status clock");return YES;
+  }
  }
- double compactScaleX=NB27ReferenceCompactScale(lineSize.width,CGRectGetWidth(card.bounds)*baseX);
- double compactScaleY=NB27ReferenceCompactScale(lineSize.height,CGRectGetHeight(card.bounds)*baseY);
+ double compactScaleX=NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
+ double compactScaleY=NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
  CGPoint visualCenter=[card.layer convertPoint:CGPointMake(CGRectGetMidX(card.bounds),CGRectGetMidY(card.bounds))
   toLayer:card.superview.layer];
  double dx=origin.x-visualCenter.x,dy=origin.y-visualCenter.y;
  if(!isfinite(dx)||!isfinite(dy)||fabs(dx)>w*4||fabs(dy)>h*4) {
-  NB27Diagnostic(@"origin-fallback",@"clock snapshot outside supported card coordinate range");return YES;
+  NB27Diagnostic(@"origin-fallback",@"origin outside supported card coordinate range");return YES;
  }
  s.compactDX=dx;s.compactDY=dy;s.compactScaleX=compactScaleX;s.compactScaleY=compactScaleY;s.motionOriginReady=YES;
  return YES;
@@ -273,7 +310,7 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
  // Use the virtual clock-line geometry captured before the system transition.
  // It is derived from the live status-time view and does not depend on whether
  // the compact-line overlay is currently visible.
- if(!s.timeAnchor.valid) s.timeAnchor=NB27CompactPrepareTimeAnchor(card);
+ if(NB27OriginMode==1&&!s.timeAnchor.valid) s.timeAnchor=NB27CompactPrepareTimeAnchor(card);
  if(!NB27MeasureCompactOrigin(s,card)){NB27End(s);return;}
  if(!s.motionOriginReady) {
   NB27Diagnostic(@"entrance-fallback",@"clock-line origin unavailable; refusing guessed banner position");
@@ -442,7 +479,7 @@ static NB27SASession *NB27PrepareExit(id animator,id<UIViewControllerContextTran
  NB27End(old);NB27End(pending);
  NB27SASession *s=NB27NewSession(controller);s.card=card;s.exiting=YES;s.heldPoses=poses;
  s.elasticity=elasticity;s.transitionScale=transitionScale;s.transitionContext=context;
- if(NB27IsReplacementTransition(animator,context)) s.timeAnchor=NB27CompactPrepareTimeAnchor(context.containerView);
+ if(NB27OriginMode==1&&NB27IsReplacementTransition(animator,context)) s.timeAnchor=NB27CompactPrepareTimeAnchor(context.containerView);
  if(!NB27MeasureCompactOrigin(s,card)) {
   NB27CompactBeginExit(NO);NB27End(s);return nil;
  }
@@ -520,8 +557,12 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
   NB27SASession *incoming=nil;
   if(animateIncoming) {
    NB27ClearController(to);NB27RemoveCardAnimations(newCard);incoming=NB27NewSession(to);
-   incoming.timeAnchor=NB27CompactPrepareTimeAnchor(context.containerView);
-   animateIncoming=incoming.timeAnchor.valid;
+   if(NB27OriginMode==0) {
+    animateIncoming=(context.containerView.window!=nil);
+   } else {
+    incoming.timeAnchor=NB27CompactPrepareTimeAnchor(context.containerView);
+    animateIncoming=incoming.timeAnchor.valid;
+   }
    if(animateIncoming) {
     incoming.card=newCard;
     incoming.savedEntranceOpacity=newCard.layer.opacity;
@@ -611,10 +652,13 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
  NB27SASession *outgoing=exit?NB27PrepareExit(animator,context,from,-1):nil;
  NB27SASession *incoming=nil;
  if(entrance) {
-  NB27CompactAnchor anchor=NB27CompactPrepareTimeAnchor(context.containerView);
-  if(!anchor.valid) {
-   // Do not neutralize the system's entrance if we cannot measure the exact
-   // clock-line origin. A guessed start point is worse than native animation.
+  NB27CompactAnchor anchor={0};
+  BOOL originReady=(NB27OriginMode==0)?(context.containerView.window!=nil):NO;
+  if(NB27OriginMode==1) {
+   anchor=NB27CompactPrepareTimeAnchor(context.containerView);
+   originReady=anchor.valid;
+  }
+  if(!originReady) {
    entrance=NO;
   } else {
    NB27ClearController(to);NB27RemoveCardAnimations(card);incoming=NB27NewSession(to);
@@ -742,10 +786,12 @@ static void NB27BeginNativeExit(id animator,id<UIViewControllerContextTransition
 static void NB27Reload(void) {
  CFPreferencesAppSynchronize((__bridge CFStringRef)NB27Domain);
  id value=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("BannerAnimationEnabled"),(__bridge CFStringRef)NB27Domain));
+ id originMode=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("BannerOriginMode"),(__bridge CFStringRef)NB27Domain));
  id elasticity=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("BannerElasticity"),(__bridge CFStringRef)NB27Domain));
  id transitionScale=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("BannerTransitionScale"),(__bridge CFStringRef)NB27Domain));
  id dwellScale=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("BannerDwellScale"),(__bridge CFStringRef)NB27Domain));
  NB27UserEnabled=[value isKindOfClass:NSNumber.class]?[value boolValue]:YES;
+ NB27OriginMode=([originMode isKindOfClass:NSNumber.class]&&[originMode integerValue]==1)?1:0;
  NB27Elasticity=[elasticity isKindOfClass:NSNumber.class]&&isfinite([elasticity doubleValue])?NB27Clamp([elasticity doubleValue],0,2):1.0;
  NB27TransitionScale=[transitionScale isKindOfClass:NSNumber.class]&&isfinite([transitionScale doubleValue])?NB27Clamp([transitionScale doubleValue],.5,2):1.0;
  NB27DwellScale=[dwellScale isKindOfClass:NSNumber.class]&&isfinite([dwellScale doubleValue])?NB27Clamp([dwellScale doubleValue],.5,3):1.0;
@@ -760,7 +806,8 @@ static void NB27Reload(void) {
  NB27OriginalEnabled=gaxEnabled||kitEnabled;
  NB27ReduceMotion=UIAccessibilityIsReduceMotionEnabled();
  BOOL enabled=NB27Enabled();
- NB27CompactSetEnabled(NB27UserEnabled&&!NB27OriginalEnabled);
+ // Compact overlay stroke is disabled; only keep clock geometry reader active in original-position mode.
+ NB27CompactSetEnabled(NB27UserEnabled&&!NB27OriginalEnabled&&NB27OriginMode==1);
  if(!enabled)for(NB27SASession *s in NB27Sessions.allObjects)NB27End(s);
  if(NB27OriginalEnabled)NSLog(@"[27banner] Original iOS27 option is enabled; standalone animation suspended to avoid double hooks.");
 }
