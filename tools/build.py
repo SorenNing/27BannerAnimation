@@ -15,7 +15,7 @@ import struct
 import subprocess
 import tarfile
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 PACKAGE_ID = "com.ning.27banneranimation"
 PACKAGE_NAME = "27BannerAnimation"
 ROOT = pathlib.Path(__file__).resolve().parent.parent

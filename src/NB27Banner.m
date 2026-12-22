@@ -269,11 +269,24 @@ static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSiz
  *outSize=CGSizeMake(pillW,pillH);
  return isfinite(outOrigin->x)&&isfinite(outOrigin->y);
 }
+static BOOL NB27MeasureFallbackClockOrigin(UIView *card,CGPoint *outOrigin,CGSize *outSize) {
+ UIWindow *win=card.window;UIView *parent=card.superview;
+ if(!win||!parent||!outOrigin||!outSize)return NO;
+ CGRect wb=win.bounds;
+ if(!isfinite(wb.size.width)||!isfinite(wb.size.height)||wb.size.width<100||wb.size.height<100)return NO;
+ UIEdgeInsets safe=win.safeAreaInsets;
+ CGFloat centerX=fmax(48.0,fmin(68.0,wb.size.width*0.15));
+ CGFloat centerY=(safe.top>=50.0)?29.33:fmax(18.0,safe.top*0.5);
+ *outOrigin=[parent convertPoint:CGPointMake(centerX,centerY) fromView:win];
+ *outSize=CGSizeMake(56.0,18.0);
+ return isfinite(outOrigin->x)&&isfinite(outOrigin->y);
+}
 static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
- double baseX,baseY;
- if(!card.superview||!card.window||!NB27ModelScale(card,&baseX,&baseY)) {
-  NB27Diagnostic(@"origin-fallback",@"unsupported or detached banner model");return NO;
+ double baseX=1.0,baseY=1.0;
+ if(!card.superview||!card.window) {
+  NB27Diagnostic(@"origin-fallback",@"detached banner view");return NO;
  }
+ if(!NB27ModelScale(card,&baseX,&baseY)) { baseX=1.0; baseY=1.0; }
  s.baseScaleX=baseX;s.baseScaleY=baseY;
  double w=CGRectGetWidth(card.bounds)*baseX,h=CGRectGetHeight(card.bounds)*baseY;
  s.compactScaleX=NB27MotionNodes[0][1];s.compactScaleY=NB27MotionNodes[0][2];
@@ -289,7 +302,9 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
   NB27CompactAnchor anchor=s.timeAnchor;
   if(!anchor.valid)anchor=NB27CompactPrepareTimeAnchor(card);
   if(!NB27CompactOriginFromAnchor(card,anchor,&origin,&pillSize)) {
-   NB27Diagnostic(@"origin-fallback",anchor.valid?@"clock snapshot cannot map to banner":@"no visible status clock");return YES;
+   if(!NB27MeasureFallbackClockOrigin(card,&origin,&pillSize)) {
+    NB27Diagnostic(@"origin-fallback",@"clock and fallback origin unavailable");return YES;
+   }
   }
  }
  double compactScaleX=NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
@@ -301,6 +316,7 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
   NB27Diagnostic(@"origin-fallback",@"origin outside supported card coordinate range");return YES;
  }
  s.compactDX=dx;s.compactDY=dy;s.compactScaleX=compactScaleX;s.compactScaleY=compactScaleY;s.motionOriginReady=YES;
+ NB27Diagnostic(@"origin-ready",[NSString stringWithFormat:@"mode=%ld dx=%.1f dy=%.1f sx=%.2f sy=%.2f",(long)NB27OriginMode,dx,dy,compactScaleX,compactScaleY]);
  return YES;
 }
 static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
@@ -561,7 +577,7 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
     animateIncoming=(context.containerView.window!=nil);
    } else {
     incoming.timeAnchor=NB27CompactPrepareTimeAnchor(context.containerView);
-    animateIncoming=incoming.timeAnchor.valid;
+    animateIncoming=(context.containerView.window!=nil);
    }
    if(animateIncoming) {
     incoming.card=newCard;
@@ -653,11 +669,10 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
  NB27SASession *incoming=nil;
  if(entrance) {
   NB27CompactAnchor anchor={0};
-  BOOL originReady=(NB27OriginMode==0)?(context.containerView.window!=nil):NO;
   if(NB27OriginMode==1) {
    anchor=NB27CompactPrepareTimeAnchor(context.containerView);
-   originReady=anchor.valid;
   }
+  BOOL originReady=(context.containerView.window!=nil);
   if(!originReady) {
    entrance=NO;
   } else {
@@ -795,17 +810,15 @@ static void NB27Reload(void) {
  NB27Elasticity=[elasticity isKindOfClass:NSNumber.class]&&isfinite([elasticity doubleValue])?NB27Clamp([elasticity doubleValue],0,2):1.0;
  NB27TransitionScale=[transitionScale isKindOfClass:NSNumber.class]&&isfinite([transitionScale doubleValue])?NB27Clamp([transitionScale doubleValue],.5,2):1.0;
  NB27DwellScale=[dwellScale isKindOfClass:NSNumber.class]&&isfinite([dwellScale doubleValue])?NB27Clamp([dwellScale doubleValue],.5,3):1.0;
- // Coexistence guard only; original plugin is never loaded or modified by us.
+ // Coexistence guard only for GlassSuiteX; standalone 27BannerAnimation takes priority over iOS27GlassKit.
  CFPreferencesAppSynchronize(CFSTR("com.wkk.glasssuitex.preferences"));
  id original=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("NotificationIOS27Enabled"),CFSTR("com.wkk.glasssuitex.preferences")));
  NB27OriginalClassSeen=NSClassFromString(@"GAXIOS27BannerSession")!=Nil;
  BOOL gaxEnabled=NB27OriginalClassSeen&&[original isKindOfClass:NSNumber.class]&&[original boolValue];
- CFPreferencesAppSynchronize(CFSTR("com.ning.ios2627anims"));
- id kitBanner=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("BannerAnimationEnabled"),CFSTR("com.ning.ios2627anims")));
- BOOL kitEnabled=(NSClassFromString(@"NB27Session")!=Nil)&&[kitBanner isKindOfClass:NSNumber.class]&&[kitBanner boolValue];
- NB27OriginalEnabled=gaxEnabled||kitEnabled;
+ NB27OriginalEnabled=gaxEnabled;
  NB27ReduceMotion=UIAccessibilityIsReduceMotionEnabled();
  BOOL enabled=NB27Enabled();
+ NB27Diagnostic(@"reload",[NSString stringWithFormat:@"user=%d mode=%ld gax=%d rm=%d el=%.2f ts=%.2f ds=%.2f",NB27UserEnabled,(long)NB27OriginMode,gaxEnabled,NB27ReduceMotion,NB27Elasticity,NB27TransitionScale,NB27DwellScale]);
  // Compact overlay stroke is disabled; only keep clock geometry reader active in original-position mode.
  NB27CompactSetEnabled(NB27UserEnabled&&!NB27OriginalEnabled&&NB27OriginMode==1);
  if(!enabled)for(NB27SASession *s in NB27Sessions.allObjects)NB27End(s);
@@ -910,7 +923,7 @@ static void NB27Install(void) {
  NB27Hook(destination,@"notificationViewControllerWillBeginUserInteraction:",(IMP)NB27ViewInteraction,(IMP *)&NB27OriginalViewInteraction,&viewInteractionDone,1);
  NB27Hook(destination,@"longLookWillPresentForNotificationViewController:",(IMP)NB27LongLook,(IMP *)&NB27OriginalLongLook,&longLookDone,1);
  static BOOL reported=NO;
- if(animateDone&&layerDone&&!reported){reported=YES;NSLog(@"[27banner] animation hooks installed (not a visual verification)");}
+ if(animateDone&&layerDone&&!reported){reported=YES;NB27Diagnostic(@"hooks-installed",@"animate+layer ready");NSLog(@"[27banner] animation hooks installed (not a visual verification)");}
  NB27HooksComplete=animateDone&&layerDone&&willDone&&didDone&&interactionDone&&viewInteractionDone&&longLookDone&&
   NB27BannerTransitionDurationDone&&NB27DismissTimerDone&&NB27StartTimerWithDelayDone;
 }
