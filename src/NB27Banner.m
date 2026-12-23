@@ -253,9 +253,9 @@ static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSiz
  CGFloat centerY;
  CGFloat pillW,pillH;
  if(portrait&&safe.top>=50.0) {
-  centerY=29.33;
-  pillW=120.0;
-  pillH=32.0;
+  centerY=29.0;
+  pillW=104.0;
+  pillH=26.0;
  } else if(portrait&&safe.top>=36.0) {
   centerY=fmax(18.0,safe.top*0.5);
   pillW=120.0;
@@ -319,6 +319,32 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
  NB27Diagnostic(@"origin-ready",[NSString stringWithFormat:@"mode=%ld dx=%.1f dy=%.1f sx=%.2f sy=%.2f",(long)NB27OriginMode,dx,dy,compactScaleX,compactScaleY]);
  return YES;
 }
+static double NB27IslandSpring(double p,double elasticity) {
+ if(p<=0.0)return 0.0;
+ if(p>=1.0)return 1.0;
+ double e=NB27Clamp(elasticity,0.0,2.0);
+ double zeta=fmax(0.45,0.92-0.22*e);
+ double omega=9.5;
+ double wd=omega*sqrt(1.0-zeta*zeta);
+ double env=exp(-zeta*omega*p);
+ double raw=1.0-env*(cos(wd*p)+(zeta/sqrt(1.0-zeta*zeta))*sin(wd*p));
+ // Smoothly pin final 12% to exactly 1.0 with zero discontinuity.
+ double tail=NB27Clamp((p-0.88)/0.12,0.0,1.0);
+ double blend=tail*tail*(3.0-2.0*tail);
+ return raw*(1.0-blend)+blend;
+}
+static double NB27IslandOpacityIn(double p) {
+ if(p<=0.0)return 0.0;
+ if(p>=0.08)return 1.0;
+ double u=p/0.08;
+ return u*u*(3.0-2.0*u);
+}
+static double NB27IslandOpacityOut(double p) {
+ if(p<=0.76)return 1.0;
+ if(p>=1.0)return 0.0;
+ double u=(p-0.76)/0.24;
+ return 1.0-u*u*(3.0-2.0*u);
+}
 static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
  if(!s)return;if(!NB27Enabled()){NB27End(s);return;}
  NB27RemoveCardAnimations(card);if(!s.active)return;s.card=card;
@@ -337,19 +363,42 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
   s.delayedEntrance=NO;
  }
  s.timeAnchor=(NB27CompactAnchor){0};
- double duration=NB27ScaledDuration(s.transitionScale),w=CGRectGetWidth(card.bounds),h=CGRectGetHeight(card.bounds);
+ double duration=(NB27OriginMode==0)?(0.68*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
+ double w=CGRectGetWidth(card.bounds),h=CGRectGetHeight(card.bounds);
  CGPoint anchor=card.layer.anchorPoint;
- NSMutableArray *sx=[NSMutableArray new],*sy=[NSMutableArray new],*px=[NSMutableArray new],*py=[NSMutableArray new];
- for(NSUInteger i=0;i<NB27SampleCount;i++) {
-  double t=(double)i*duration/(NB27SampleCount-1);
-  NB27ReferencePose p=NB27ReferenceLayerCompactAtWithSettings(t,w,h,anchor.x,anchor.y,s.compactDX,s.compactDY,s.baseScaleX,s.baseScaleY,s.compactScaleX,s.compactScaleY,s.elasticity,s.transitionScale);
-  [sx addObject:@(p.scaleX)];[sy addObject:@(p.scaleY)];
-  [px addObject:@(p.x)];[py addObject:@(p.y)];
+ NSMutableArray *sx=[NSMutableArray new],*sy=[NSMutableArray new],*px=[NSMutableArray new],*py=[NSMutableArray new],*alpha=[NSMutableArray new];
+ if(NB27OriginMode==0) {
+  for(NSUInteger i=0;i<NB27SampleCount;i++) {
+   double p=(double)i/(NB27SampleCount-1);
+   double u=NB27IslandSpring(p,s.elasticity);
+   double curSX=(s.compactScaleX+(1.0-s.compactScaleX)*u)*s.baseScaleX;
+   double curSY=(s.compactScaleY+(1.0-s.compactScaleY)*u)*s.baseScaleY;
+   double addSX=curSX-s.baseScaleX,addSY=curSY-s.baseScaleY;
+   double addX=fma(addSX,w*(anchor.x-0.5),s.compactDX*(1.0-u));
+   double addY=fma(addSY,h*(anchor.y-0.5),s.compactDY*(1.0-u));
+   [sx addObject:@(addSX)];[sy addObject:@(addSY)];
+   [px addObject:@(addX)];[py addObject:@(addY)];
+   [alpha addObject:@(NB27IslandOpacityIn(p)-1.0)];
+  }
+ } else {
+  for(NSUInteger i=0;i<NB27SampleCount;i++) {
+   double t=(double)i*duration/(NB27SampleCount-1);
+   NB27ReferencePose p=NB27ReferenceLayerCompactAtWithSettings(t,w,h,anchor.x,anchor.y,s.compactDX,s.compactDY,s.baseScaleX,s.baseScaleY,s.compactScaleX,s.compactScaleY,s.elasticity,s.transitionScale);
+   [sx addObject:@(p.scaleX)];[sy addObject:@(p.scaleY)];
+   [px addObject:@(p.x)];[py addObject:@(p.y)];
+  }
  }
  CAAnimationGroup *g=[CAAnimationGroup animation];
- g.animations=@[NB27Keyframes(@"transform.scale.x",sx,duration,NO),
-  NB27Keyframes(@"transform.scale.y",sy,duration,NO),
-  NB27Keyframes(@"position.x",px,duration,NO),NB27Keyframes(@"position.y",py,duration,NO)];
+ g.animations=(NB27OriginMode==0)?
+  @[NB27Keyframes(@"transform.scale.x",sx,duration,NO),
+    NB27Keyframes(@"transform.scale.y",sy,duration,NO),
+    NB27Keyframes(@"position.x",px,duration,NO),
+    NB27Keyframes(@"position.y",py,duration,NO),
+    NB27Keyframes(@"opacity",alpha,duration,NO)]:
+  @[NB27Keyframes(@"transform.scale.x",sx,duration,NO),
+    NB27Keyframes(@"transform.scale.y",sy,duration,NO),
+    NB27Keyframes(@"position.x",px,duration,NO),
+    NB27Keyframes(@"position.y",py,duration,NO)];
  g.duration=duration;g.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
  double now=CACurrentMediaTime();g.beginTime=[card.layer convertTime:now fromLayer:nil];
  g.removedOnCompletion=YES;g.delegate=s;NB27SetFrameRate(g,card);
@@ -375,13 +424,30 @@ static void NB27AnimateExit(NB27SASession *s) {
  double start=s.startMotionTime;
  // Geometry and ticket were captured before the native animator changed the
  // model layers. Never remeasure against its offscreen/end position here.
- for(NSUInteger i=0;i<NB27SampleCount;i++) {
-  double progress=(double)i/(NB27SampleCount-1),t=(1-progress)*NB27Clamp(start,0,NB27ScaledDuration(s.transitionScale));
-  NB27ReferencePose p=NB27ReferenceLayerCompactReverseWithSettings(t,start,w,h,anchor.x,anchor.y,s.compactDX,s.compactDY,s.baseScaleX,s.baseScaleY,s.compactScaleX,s.compactScaleY,s.elasticity,s.transitionScale);
-  double blend=progress*progress*(3-2*progress);
-  [sx addObject:@(p.scaleX)];[sy addObject:@(p.scaleY)];
-  [px addObject:@(fma(blend,s.exitAdjustmentX,p.x))];[py addObject:@(fma(blend,s.exitAdjustmentY,p.y))];
-  [alpha addObject:@((NB27ExitOpacity(progress)-1)*opacity)];
+ if(NB27OriginMode==0) {
+  for(NSUInteger i=0;i<NB27SampleCount;i++) {
+   double progress=(double)i/(NB27SampleCount-1);
+   double u=progress*progress;
+   double curSX=(1.0+(s.compactScaleX-1.0)*u)*s.baseScaleX;
+   double curSY=(1.0+(s.compactScaleY-1.0)*u)*s.baseScaleY;
+   double addSX=curSX-s.baseScaleX,addSY=curSY-s.baseScaleY;
+   double addX=fma(addSX,w*(anchor.x-0.5),s.compactDX*u);
+   double addY=fma(addSY,h*(anchor.y-0.5),s.compactDY*u);
+   double blend=progress*progress*(3.0-2.0*progress);
+   [sx addObject:@(addSX)];[sy addObject:@(addSY)];
+   [px addObject:@(fma(blend,s.exitAdjustmentX,addX))];
+   [py addObject:@(fma(blend,s.exitAdjustmentY,addY))];
+   [alpha addObject:@((NB27IslandOpacityOut(progress)-1.0)*opacity)];
+  }
+ } else {
+  for(NSUInteger i=0;i<NB27SampleCount;i++) {
+   double progress=(double)i/(NB27SampleCount-1),t=(1-progress)*NB27Clamp(start,0,NB27ScaledDuration(s.transitionScale));
+   NB27ReferencePose p=NB27ReferenceLayerCompactReverseWithSettings(t,start,w,h,anchor.x,anchor.y,s.compactDX,s.compactDY,s.baseScaleX,s.baseScaleY,s.compactScaleX,s.compactScaleY,s.elasticity,s.transitionScale);
+   double blend=progress*progress*(3-2*progress);
+   [sx addObject:@(p.scaleX)];[sy addObject:@(p.scaleY)];
+   [px addObject:@(fma(blend,s.exitAdjustmentX,p.x))];[py addObject:@(fma(blend,s.exitAdjustmentY,p.y))];
+   [alpha addObject:@((NB27ExitOpacity(progress)-1)*opacity)];
+  }
  }
  CAAnimationGroup *g=[CAAnimationGroup animation];
  g.animations=@[NB27Keyframes(@"transform.scale.x",sx,s.exitDuration,YES),
@@ -940,7 +1006,7 @@ __attribute__((constructor)) static void NB27Initialize(void) {
  @autoreleasepool {
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
   NB27DiagnosticReset();
-  NB27Diagnostic(@"ctor-enter",@"ver=1.0.4");
+  NB27Diagnostic(@"ctor-enter",@"ver=1.0.5");
   NSOperatingSystemVersion version=NSProcessInfo.processInfo.operatingSystemVersion;
   if(version.majorVersion<15||version.majorVersion>=18){NB27Diagnostic(@"ctor-skip",[NSString stringWithFormat:@"os=%ld",(long)version.majorVersion]);return;}
   dispatch_async(dispatch_get_main_queue(),^{
