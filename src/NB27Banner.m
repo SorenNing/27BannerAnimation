@@ -537,6 +537,14 @@ static void (*NB27OriginalInteraction)(id,SEL,id);
 static void (*NB27OriginalViewInteraction)(id,SEL,id);
 static void (*NB27OriginalLongLook)(id,SEL,id);
 static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransitioning> context) {
+ static unsigned hookLogCount=0;
+ if(hookLogCount<16) {
+  hookLogCount++;
+  UIViewController *t=[context viewControllerForKey:UITransitionContextToViewControllerKey];
+  UIViewController *f=[context viewControllerForKey:UITransitionContextFromViewControllerKey];
+  Class p=NSClassFromString(@"SBNotificationPresentableViewController");
+  NB27Diagnostic(@"animate-hook",[NSString stringWithFormat:@"en=%d cls=%@ to=%d from=%d",NB27Enabled(),NSStringFromClass([animator class]),p&&[t isKindOfClass:p],p&&[f isKindOfClass:p]]);
+ }
  if(!NB27Enabled()) {
   for(NB27SASession *s in NB27Sessions.allObjects)NB27End(s);
   NB27BeginNativeExit(animator,context);
@@ -922,16 +930,19 @@ static void NB27Install(void) {
  NB27Hook(destination,@"userInteractionWillBeginForBannerForPresentable:",(IMP)NB27Interaction,(IMP *)&NB27OriginalInteraction,&interactionDone,1);
  NB27Hook(destination,@"notificationViewControllerWillBeginUserInteraction:",(IMP)NB27ViewInteraction,(IMP *)&NB27OriginalViewInteraction,&viewInteractionDone,1);
  NB27Hook(destination,@"longLookWillPresentForNotificationViewController:",(IMP)NB27LongLook,(IMP *)&NB27OriginalLongLook,&longLookDone,1);
- static BOOL reported=NO;
+ static BOOL reported=NO,partialReported=NO;
  if(animateDone&&layerDone&&!reported){reported=YES;NB27Diagnostic(@"hooks-installed",@"animate+layer ready");NSLog(@"[27banner] animation hooks installed (not a visual verification)");}
+ else if((!animateDone||!layerDone)&&!partialReported){partialReported=YES;NB27Diagnostic(@"hooks-partial",[NSString stringWithFormat:@"anim=%d layer=%d cls=%d",animateDone,layerDone,animator!=Nil]);}
  NB27HooksComplete=animateDone&&layerDone&&willDone&&didDone&&interactionDone&&viewInteractionDone&&longLookDone&&
   NB27BannerTransitionDurationDone&&NB27DismissTimerDone&&NB27StartTimerWithDelayDone;
 }
 __attribute__((constructor)) static void NB27Initialize(void) {
  @autoreleasepool {
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
+  NB27DiagnosticReset();
+  NB27Diagnostic(@"ctor-enter",@"ver=1.0.4");
   NSOperatingSystemVersion version=NSProcessInfo.processInfo.operatingSystemVersion;
-  if(version.majorVersion<15||version.majorVersion>=18)return;
+  if(version.majorVersion<15||version.majorVersion>=18){NB27Diagnostic(@"ctor-skip",[NSString stringWithFormat:@"os=%ld",(long)version.majorVersion]);return;}
   dispatch_async(dispatch_get_main_queue(),^{
    NB27Sessions=[NSHashTable weakObjectsHashTable];NB27Reload();NB27Install();
    static int token=-1,legacyToken=-1,originalToken=-1,kitToken=-1;

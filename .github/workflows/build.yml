@@ -13,8 +13,10 @@ on:
           - rootless
 
 jobs:
-  build:
-    runs-on: macos-15-intel
+  build-roothide:
+    if: ${{ inputs.target == 'both' || inputs.target == 'roothide' }}
+    runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Run static checks and C11 unit tests
@@ -24,27 +26,173 @@ jobs:
             cc -std=c11 -O2 -Wall -Wextra -Werror "tests/test_${test}.c" -lm -o "$RUNNER_TEMP/banner-${test}-test"
             "$RUNNER_TEMP/banner-${test}-test"
           done
-      - name: Build RootHide arm64e package
-        if: ${{ inputs.target == 'both' || inputs.target == 'roothide' }}
-        run: python3 tools/build.py --scheme roothide --out dist-roothide
+      - name: Cache RootHide Theos and SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/theos
+          key: theos-roothide-958fea4f-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Install native RootHide Theos toolchain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install dpkg
+          fi
+          if [ ! -f "$RUNNER_TEMP/theos/makefiles/common.mk" ] || [ -z "$(ls -A "$RUNNER_TEMP/theos/sdks" 2>/dev/null)" ]; then
+            rm -rf "$RUNNER_TEMP/theos"
+            THEOS_REF=958fea4f779943505b15b93c88bb4db8d97b346d
+            git init -q "$RUNNER_TEMP/theos"
+            cd "$RUNNER_TEMP/theos"
+            git remote add origin https://github.com/roothide/theos.git
+            git fetch --depth=1 --no-tags origin "$THEOS_REF"
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$THEOS_REF"
+            git submodule update --init --recursive --depth=1 --jobs 4
+            for attempt in 1 2 3 4; do
+              if THEOS="$RUNNER_TEMP/theos" GITHUB_TOKEN="$GITHUB_TOKEN" "$RUNNER_TEMP/theos/bin/install-sdk" latest; then
+                break
+              fi
+              if [ "$attempt" = 4 ]; then exit 1; fi
+              sleep $((attempt * 20))
+            done
+          fi
+      - name: Build RootHide arm64e deb with Theos
+        env:
+          THEOS: ${{ runner.temp }}/theos
+        run: |
+          make clean
+          make stage FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          STAGE=$(find .theos -type d -path '*/Library/PreferenceBundles/BannerAnimation27Prefs.bundle' -print -quit)
+          DYLIB=$(find .theos -type f -path '*/Library/MobileSubstrate/DynamicLibraries/BannerAnimation27.dylib' -print -quit)
+          test -n "$STAGE" && test -n "$DYLIB"
+          STAGE_ROOT="${STAGE%/Library/PreferenceBundles/BannerAnimation27Prefs.bundle}"
+          PREFS_BIN="$STAGE/BannerAnimation27Prefs"
+          test -f "$PREFS_BIN"
+          for F in "$DYLIB" "$PREFS_BIN"; do
+            strip -x "$F"
+            codesign --force --sign - --timestamp=none "$F"
+            codesign --verify --strict "$F"
+          done
+          codesign --force --deep --sign - --timestamp=none "$STAGE"
+          make before-package internal-package after-package PACKAGE_VERSION='1.0.4' THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          python3 - <<'EOF'
+          import hashlib, json, pathlib, subprocess, struct
+          pkgs = list(pathlib.Path("packages").glob("*.deb"))
+          assert len(pkgs) == 1, pkgs
+          deb = pkgs[0]
+          d_out = subprocess.check_output(["dpkg-deb", "-c", str(deb)], text=True)
+          print(d_out)
+          assert "var/jb/" not in d_out
+          assert "BannerAnimation27.dylib" in d_out
+          assert "BannerAnimation27Prefs" in d_out
+          machos = []
+          for p in [pathlib.Path(".theos")]:
+              for m in p.rglob("*"):
+                  if m.is_file() and m.name in ("BannerAnimation27.dylib", "BannerAnimation27Prefs") and "_" in str(m):
+                      raw = m.read_bytes()
+                      if raw[:4] == b"\xcf\xfa\xed\xfe":
+                          cpu, sub = struct.unpack("<II", raw[4:12])
+                          assert sub == 0x80000002, (m, hex(sub))
+                          machos.append({"path": m.name, "cpusubtype": hex(sub), "signature": "strict-pass"})
+          ver = {
+              "status": "passed",
+              "scheme": "roothide",
+              "deb": deb.name,
+              "bytes": deb.stat().st_size,
+              "sha256": hashlib.sha256(deb.read_bytes()).hexdigest(),
+              "mach_o": machos,
+          }
+          pathlib.Path("packages/verification-roothide.json").write_text(json.dumps(ver, indent=2) + "\n")
+          print(json.dumps(ver, indent=2))
+          EOF
       - name: Upload RootHide arm64e artifact
-        if: ${{ inputs.target == 'both' || inputs.target == 'roothide' }}
         uses: actions/upload-artifact@v4
         with:
           name: 27BannerAnimation-roothide-arm64e
           path: |
-            dist-roothide/*.deb
-            dist-roothide/verification-roothide.json
+            packages/*.deb
+            packages/verification-roothide.json
           if-no-files-found: error
-      - name: Build Rootless arm64 package
-        if: ${{ inputs.target == 'both' || inputs.target == 'rootless' }}
-        run: python3 tools/build.py --scheme rootless --out dist-rootless
+
+  build-rootless:
+    if: ${{ inputs.target == 'both' || inputs.target == 'rootless' }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache RootHide Theos and SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/theos
+          key: theos-roothide-958fea4f-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Install native RootHide Theos toolchain
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! command -v dpkg-deb >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install dpkg
+          fi
+          if [ ! -f "$RUNNER_TEMP/theos/makefiles/common.mk" ] || [ -z "$(ls -A "$RUNNER_TEMP/theos/sdks" 2>/dev/null)" ]; then
+            rm -rf "$RUNNER_TEMP/theos"
+            THEOS_REF=958fea4f779943505b15b93c88bb4db8d97b346d
+            git init -q "$RUNNER_TEMP/theos"
+            cd "$RUNNER_TEMP/theos"
+            git remote add origin https://github.com/roothide/theos.git
+            git fetch --depth=1 --no-tags origin "$THEOS_REF"
+            git checkout --detach FETCH_HEAD
+            test "$(git rev-parse HEAD)" = "$THEOS_REF"
+            git submodule update --init --recursive --depth=1 --jobs 4
+            for attempt in 1 2 3 4; do
+              if THEOS="$RUNNER_TEMP/theos" GITHUB_TOKEN="$GITHUB_TOKEN" "$RUNNER_TEMP/theos/bin/install-sdk" latest; then
+                break
+              fi
+              if [ "$attempt" = 4 ]; then exit 1; fi
+              sleep $((attempt * 20))
+            done
+          fi
+      - name: Build Rootless arm64 deb with Theos
+        env:
+          THEOS: ${{ runner.temp }}/theos
+        run: |
+          make clean
+          make stage FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless ARCHS=arm64 TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          STAGE=$(find .theos -type d -path '*/Library/PreferenceBundles/BannerAnimation27Prefs.bundle' -print -quit)
+          DYLIB=$(find .theos -type f -path '*/Library/MobileSubstrate/DynamicLibraries/BannerAnimation27.dylib' -print -quit)
+          test -n "$STAGE" && test -n "$DYLIB"
+          PREFS_BIN="$STAGE/BannerAnimation27Prefs"
+          test -f "$PREFS_BIN"
+          for F in "$DYLIB" "$PREFS_BIN"; do
+            strip -x "$F"
+            codesign --force --sign - --timestamp=none "$F"
+            codesign --verify --strict "$F"
+          done
+          codesign --force --deep --sign - --timestamp=none "$STAGE"
+          make before-package internal-package after-package PACKAGE_VERSION='1.0.4' THEOS_PACKAGE_SCHEME=rootless ARCHS=arm64 TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          python3 - <<'EOF'
+          import hashlib, json, pathlib, subprocess, struct
+          pkgs = list(pathlib.Path("packages").glob("*.deb"))
+          assert len(pkgs) == 1, pkgs
+          deb = pkgs[0]
+          d_out = subprocess.check_output(["dpkg-deb", "-c", str(deb)], text=True)
+          print(d_out)
+          assert "var/jb/" in d_out
+          assert "BannerAnimation27.dylib" in d_out
+          assert "BannerAnimation27Prefs" in d_out
+          ver = {
+              "status": "passed",
+              "scheme": "rootless",
+              "deb": deb.name,
+              "bytes": deb.stat().st_size,
+              "sha256": hashlib.sha256(deb.read_bytes()).hexdigest(),
+          }
+          pathlib.Path("packages/verification-rootless.json").write_text(json.dumps(ver, indent=2) + "\n")
+          print(json.dumps(ver, indent=2))
+          EOF
       - name: Upload Rootless arm64 artifact
-        if: ${{ inputs.target == 'both' || inputs.target == 'rootless' }}
         uses: actions/upload-artifact@v4
         with:
           name: 27BannerAnimation-rootless-arm64
           path: |
-            dist-rootless/*.deb
-            dist-rootless/verification-rootless.json
+            packages/*.deb
+            packages/verification-rootless.json
           if-no-files-found: error
