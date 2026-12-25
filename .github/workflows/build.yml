@@ -74,7 +74,7 @@ jobs:
             codesign --verify --strict "$F"
           done
           codesign --force --deep --sign - --timestamp=none "$STAGE"
-          make before-package internal-package after-package PACKAGE_VERSION='1.0.9' THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make before-package internal-package after-package PACKAGE_VERSION='1.0.10' THEOS_PACKAGE_SCHEME=roothide ARCHS=arm64e TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
           python3 - <<'EOF'
           import hashlib, json, pathlib, subprocess, struct
           pkgs = list(pathlib.Path("packages").glob("*.deb"))
@@ -167,7 +167,7 @@ jobs:
             codesign --verify --strict "$F"
           done
           codesign --force --deep --sign - --timestamp=none "$STAGE"
-          make before-package internal-package after-package PACKAGE_VERSION='1.0.9' THEOS_PACKAGE_SCHEME=rootless ARCHS=arm64 TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
+          make before-package internal-package after-package PACKAGE_VERSION='1.0.10' THEOS_PACKAGE_SCHEME=rootless ARCHS=arm64 TARGET_CODESIGN=codesign TARGET_CODESIGN_FLAGS='--force --sign -'
           python3 - <<'EOF'
           import hashlib, json, pathlib, subprocess, struct
           pkgs = list(pathlib.Path("packages").glob("*.deb"))
