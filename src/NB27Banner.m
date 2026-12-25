@@ -77,7 +77,9 @@ static double NB27NativeExitDuration(id animator,id<UIViewControllerContextTrans
 @property(nonatomic,strong) NSHashTable<CALayer *> *guardedLayers;
 @property(nonatomic,strong) CAShapeLayer *bridgeLayer;
 @property(nonatomic,copy) NSArray<NB27SAPose *> *heldPoses;
-@property(nonatomic) BOOL active,exiting,motionOriginReady,retentionOnly,delayedEntrance;
+@property(nonatomic) BOOL active,exiting,motionOriginReady,retentionOnly,delayedEntrance,islandOriginValid;
+@property(nonatomic) CGPoint islandOrigin;
+@property(nonatomic) CGSize islandSize;
 @property(nonatomic) float savedEntranceOpacity;
 @property(nonatomic) NSUInteger compactTicket;
 @property(nonatomic) double compactDX,compactDY,compactScaleX,compactScaleY,baseScaleX,baseScaleY;
@@ -377,6 +379,7 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
   NB27Diagnostic(@"origin-fallback",@"origin outside supported card coordinate range");return YES;
  }
  s.compactDX=dx;s.compactDY=dy;s.compactScaleX=compactScaleX;s.compactScaleY=compactScaleY;s.motionOriginReady=YES;
+ if(NB27OriginMode==0){s.islandOrigin=origin;s.islandSize=pillSize;s.islandOriginValid=YES;}
  NB27Diagnostic(@"origin-ready",[NSString stringWithFormat:@"mode=%ld dx=%.1f dy=%.1f sx=%.2f sy=%.2f",(long)NB27OriginMode,dx,dy,compactScaleX,compactScaleY]);
  return YES;
 }
@@ -401,18 +404,27 @@ static CGPathRef NB27CreateIslandDropPath(CGPoint islandCenter,CGFloat islandW,C
 }
 static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration,BOOL exit) {
  if(s.bridgeLayer){[s.bridgeLayer removeAllAnimations];[s.bridgeLayer removeFromSuperlayer];s.bridgeLayer=nil;}
- UIWindow *win=card.window;
- if(!win)return;
+ UIWindow *win=card.window;CALayer *host=card.superview.layer;
+ if(!win||!host)return;
  CGRect wb=win.bounds;UIEdgeInsets safe=win.safeAreaInsets;
  BOOL portrait=wb.size.height>=wb.size.width;
  if(!portrait||safe.top<36.0)return;
  CGFloat islandW=(safe.top>=50.0)?126.0:116.0;
  CGFloat islandH=(safe.top>=50.0)?36.67:32.0;
- CGFloat islandCY=(safe.top>=50.0)?29.33:fmax(18.0,safe.top*0.5);
- CGPoint islandCenter=CGPointMake(CGRectGetMidX(wb),islandCY);
- CGFloat settledTop=islandCenter.y+islandH*0.5;
+ CGPoint islandCenter=CGPointZero;
+ if(s.islandOriginValid) {
+  islandCenter=s.islandOrigin;
+ } else {
+  CGSize unused=CGSizeZero;
+  if(!NB27MeasureDynamicIslandOrigin(card,&islandCenter,&unused))return;
+ }
+ // Use a compact local layer centered on the Dynamic Island (never full-screen).
+ CGFloat boxW=islandW+44.0,boxH=islandH+110.0;
+ CGPoint localCenter=CGPointMake(boxW*0.5,islandH*0.5+6.0);
+ CGFloat settledTop=localCenter.y+islandH*0.5;
  CAShapeLayer *bridge=[CAShapeLayer layer];
- bridge.frame=wb;
+ bridge.frame=CGRectMake(islandCenter.x-boxW*0.5,islandCenter.y-localCenter.y,boxW,boxH);
+ bridge.masksToBounds=NO;
  bridge.fillColor=[UIColor blackColor].CGColor;
  bridge.strokeColor=[UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
  bridge.lineWidth=1.2;
@@ -420,7 +432,7 @@ static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration
  bridge.shadowOpacity=0.50;
  bridge.shadowRadius=8.0;
  bridge.shadowOffset=CGSizeMake(0,3.0);
- [win.layer addSublayer:bridge];
+ [host insertSublayer:bridge above:card.layer];
  s.bridgeLayer=bridge;
  const NSUInteger steps=64;
  NSMutableArray *paths=[NSMutableArray arrayWithCapacity:steps];
@@ -429,19 +441,19 @@ static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration
   double p=(double)i/(steps-1);
   double stretch=0.0,dropW=islandW*0.50,dropR=14.0,op=1.0;
   if(!exit) {
-   // Entrance: prominent black droplet stretches 52pt out of Dynamic Island (0..0.24),
-   // holds briefly while banner pops out, then snaps cleanly back into island (0.24..0.44).
+   // Entrance: black droplet stretches 48pt out of Dynamic Island first (0..0.24)
+   // before banner fades in (0.14..0.28), then snaps back into island (0.24..0.44).
    if(p<0.24) {
     double u=p/0.24;
     double ease=sin(u*M_PI_2);
-    stretch=ease*52.0;
+    stretch=ease*48.0;
     dropW=islandW*(0.64-0.22*ease);
     dropR=15.0+9.0*ease;
     op=1.0;
    } else if(p<0.44) {
     double u=(p-0.24)/0.20;
     double retract=1.0-u*u*(3.0-2.0*u);
-    stretch=retract*52.0;
+    stretch=retract*48.0;
     dropW=islandW*(0.42+0.24*(1.0-retract));
     dropR=8.0+16.0*retract;
     op=(u<0.55)?1.0:(1.0-(u-0.55)/0.45);
@@ -449,21 +461,21 @@ static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration
     stretch=0.0;dropW=islandW*0.66;dropR=6.0;op=0.0;
    }
   } else {
-   // Exit: hidden early (0..0.38), reaches down 40pt at Dynamic Island to catch banner (0.38..0.68),
+   // Exit: hidden early (0..0.38), reaches down 38pt at Dynamic Island to catch banner (0.38..0.68),
    // sucks back into island (0.68..0.96).
    if(p<0.38) {
     stretch=0.0;dropW=islandW*0.60;dropR=6.0;op=0.0;
    } else if(p<0.68) {
     double u=(p-0.38)/0.30;
     double ease=u*u*(3.0-2.0*u);
-    stretch=ease*40.0;
+    stretch=ease*38.0;
     dropW=islandW*(0.58-0.18*ease);
     dropR=10.0+10.0*ease;
     op=fmin(1.0,u/0.20);
    } else if(p<0.96) {
     double u=(p-0.68)/0.28;
     double retract=1.0-u*u*(3.0-2.0*u);
-    stretch=retract*40.0;
+    stretch=retract*38.0;
     dropW=islandW*(0.40+0.24*(1.0-retract));
     dropR=7.0+13.0*retract;
     op=(u<0.75)?1.0:(1.0-(u-0.75)/0.25);
@@ -471,7 +483,7 @@ static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration
     stretch=0.0;dropW=islandW*0.62;dropR=6.0;op=0.0;
    }
   }
-  CGPathRef path=NB27CreateIslandDropPath(islandCenter,islandW,islandH,settledTop+stretch,dropW,dropR);
+  CGPathRef path=NB27CreateIslandDropPath(localCenter,islandW,islandH,settledTop+stretch,dropW,dropR);
   [paths addObject:(__bridge id)path];
   CGPathRelease(path);
   [opacities addObject:@(op)];
@@ -505,9 +517,9 @@ static double NB27IslandSpring(double p,double elasticity) {
  return raw*(1.0-blend)+blend;
 }
 static double NB27IslandOpacityIn(double p) {
- if(p<=0.08)return 0.0;
- if(p>=0.22)return 1.0;
- double u=(p-0.08)/0.14;
+ if(p<=0.14)return 0.0;
+ if(p>=0.28)return 1.0;
+ double u=(p-0.14)/0.14;
  return u*u*(3.0-2.0*u);
 }
 static double NB27IslandOpacityOut(double p) {
