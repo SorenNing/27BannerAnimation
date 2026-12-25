@@ -247,23 +247,23 @@ static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSiz
  if(!isfinite(wb.size.width)||!isfinite(wb.size.height)||wb.size.width<100||wb.size.height<100)return NO;
  UIEdgeInsets safe=win.safeAreaInsets;
  BOOL portrait=wb.size.height>=wb.size.width;
- // Dynamic Island pill sits centered at top: ~11pt top margin, ~36.67pt tall, ~126pt wide.
- // Inset slightly (120x32) so start/end frames hide cleanly inside the black hardware pill.
+ // Anchor strictly at the bottom-center edge of the Dynamic Island (~11 + 36.67 = 47.67pt),
+ // so the banner blooms out from and retracts into the bottom center rather than the whole pill.
  CGFloat centerX=CGRectGetMidX(wb);
  CGFloat centerY;
  CGFloat pillW,pillH;
  if(portrait&&safe.top>=50.0) {
-  centerY=29.0;
-  pillW=104.0;
-  pillH=26.0;
+  centerY=47.5;
+  pillW=32.0;
+  pillH=8.0;
  } else if(portrait&&safe.top>=36.0) {
-  centerY=fmax(18.0,safe.top*0.5);
-  pillW=120.0;
-  pillH=28.0;
+  centerY=fmax(28.0,safe.top-4.0);
+  pillW=32.0;
+  pillH=8.0;
  } else {
-  centerY=fmax(16.0,safe.top*0.5);
-  pillW=112.0;
-  pillH=24.0;
+  centerY=fmax(20.0,safe.top);
+  pillW=32.0;
+  pillH=8.0;
  }
  *outOrigin=[parent convertPoint:CGPointMake(centerX,centerY) fromView:win];
  *outSize=CGSizeMake(pillW,pillH);
@@ -307,8 +307,8 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
    }
   }
  }
- double compactScaleX=(NB27OriginMode==0)?0.12:NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
- double compactScaleY=(NB27OriginMode==0)?0.10:NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
+ double compactScaleX=(NB27OriginMode==0)?0.08:NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
+ double compactScaleY=(NB27OriginMode==0)?0.08:NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
  CGPoint visualCenter=[card.layer convertPoint:CGPointMake(CGRectGetMidX(card.bounds),CGRectGetMidY(card.bounds))
   toLayer:card.superview.layer];
  double dx=origin.x-visualCenter.x,dy=origin.y-visualCenter.y;
