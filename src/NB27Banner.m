@@ -240,15 +240,73 @@ static BOOL NB27ModelScale(UIView *card,double *x,double *y) {
     !isfinite(t.m41)||!isfinite(t.m42)||t.m11<=.05||t.m22<=.05||t.m11>4||t.m22>4)return NO;
  *x=t.m11;*y=t.m22;return YES;
 }
+static id NB27ApertureController(UIView *card) {
+ Class apCls=NSClassFromString(@"SBSystemApertureController");
+ if(!apCls)return nil;
+ SEL apSel=NSSelectorFromString(@"systemApertureController");
+ UIWindowScene *ws=card.window.windowScene;
+ if(ws&&[ws respondsToSelector:apSel]) {
+  id ctrl=((id(*)(id,SEL))objc_msgSend)(ws,apSel);
+  if(ctrl&&[ctrl isKindOfClass:apCls])return ctrl;
+ }
+ for(UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+  if([scene respondsToSelector:apSel]) {
+   id ctrl=((id(*)(id,SEL))objc_msgSend)(scene,apSel);
+   if(ctrl&&[ctrl isKindOfClass:apCls])return ctrl;
+  }
+ }
+ return nil;
+}
+static void NB27TriggerSystemAperture(UIView *card,BOOL exit,double delay) {
+ id ctrl=NB27ApertureController(card);
+ if(!ctrl)return;
+ void (^fire)(void)=^{
+  @try {
+   if(!exit) {
+    SEL ejSel=NSSelectorFromString(@"animateTransitionEjectionStretchWithVelocityVector:");
+    if([ctrl respondsToSelector:ejSel]) {
+     ((void(*)(id,SEL,CGPoint))objc_msgSend)(ctrl,ejSel,CGPointMake(0.0,1400.0));
+     NB27Diagnostic(@"aperture-pulse",@"ejection-stretch");
+    }
+   } else {
+    SEL acSel=NSSelectorFromString(@"animateTransitionAcceptanceBounceWithVelocityVector:triggeredBlock:");
+    if([ctrl respondsToSelector:acSel]) {
+     ((void(*)(id,SEL,CGPoint,id))objc_msgSend)(ctrl,acSel,CGPointMake(0.0,-1400.0),nil);
+     NB27Diagnostic(@"aperture-pulse",@"acceptance-bounce");
+    }
+   }
+  } @catch(NSException *e) {
+   NB27Diagnostic(@"aperture-err",e.reason?:@"exception");
+  }
+ };
+ if(delay>0.01) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),fire);
+ } else {
+  dispatch_async(dispatch_get_main_queue(),fire);
+ }
+}
 static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSize *outSize) {
  UIWindow *win=card.window;UIView *parent=card.superview;
  if(!win||!parent||!outOrigin||!outSize)return NO;
  CGRect wb=win.bounds;
  if(!isfinite(wb.size.width)||!isfinite(wb.size.height)||wb.size.width<100||wb.size.height<100)return NO;
+ // Prefer real Dynamic Island bottom-center queried in win coordinate space.
+ id ctrl=NB27ApertureController(card);
+ SEL frameSel=NSSelectorFromString(@"defaultIslandFrameInCoordinateSpace:");
+ if(ctrl&&[ctrl respondsToSelector:frameSel]) {
+  CGRect islandRect=((CGRect(*)(id,SEL,id))objc_msgSend)(ctrl,frameSel,win);
+  if(isfinite(islandRect.origin.x)&&isfinite(islandRect.origin.y)&&
+     CGRectGetWidth(islandRect)>=60.0&&CGRectGetHeight(islandRect)>=18.0&&
+     CGRectGetMaxY(islandRect)>20.0&&CGRectGetMaxY(islandRect)<120.0) {
+   CGPoint winBottomCenter=CGPointMake(CGRectGetMidX(islandRect),CGRectGetMaxY(islandRect));
+   *outOrigin=[parent convertPoint:winBottomCenter fromView:win];
+   *outSize=CGSizeMake(32.0,8.0);
+   return isfinite(outOrigin->x)&&isfinite(outOrigin->y);
+  }
+ }
  UIEdgeInsets safe=win.safeAreaInsets;
  BOOL portrait=wb.size.height>=wb.size.width;
- // Anchor strictly at the bottom-center edge of the Dynamic Island (~11 + 36.67 = 47.67pt),
- // so the banner blooms out from and retracts into the bottom center rather than the whole pill.
+ // Fallback: bottom-center edge of the Dynamic Island (~11 + 36.67 = 47.67pt).
  CGFloat centerX=CGRectGetMidX(wb);
  CGFloat centerY;
  CGFloat pillW,pillH;
@@ -424,6 +482,7 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
  g.removedOnCompletion=YES;g.delegate=s;NB27SetFrameRate(g,card);
  s.startedAt=now;s.deadline=now+duration+.15;
  [card.layer addAnimation:g forKey:NB27EntranceKey];
+ if(NB27OriginMode==0){NB27TriggerSystemAperture(card,NO,0.0);}
  NB27Expire(s,duration+.15);
 }
 static void NB27AnimateExit(NB27SASession *s) {
@@ -479,6 +538,7 @@ static void NB27AnimateExit(NB27SASession *s) {
  g.duration=s.exitDuration;g.beginTime=[card.layer convertTime:now fromLayer:nil];
  g.fillMode=kCAFillModeBoth;g.removedOnCompletion=NO;g.delegate=s;NB27SetFrameRate(g,card);
  [card.layer addAnimation:g forKey:NB27ExitKey];
+ if(NB27OriginMode==0){NB27TriggerSystemAperture(card,YES,s.exitDuration*0.55);}
  NB27CompactAnimateExit(s.compactTicket,s.exitDuration);
  NB27Expire(s,s.nativeDuration+.15);
 }
