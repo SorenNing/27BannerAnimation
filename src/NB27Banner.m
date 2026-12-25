@@ -240,64 +240,6 @@ static BOOL NB27ModelScale(UIView *card,double *x,double *y) {
     !isfinite(t.m41)||!isfinite(t.m42)||t.m11<=.05||t.m22<=.05||t.m11>4||t.m22>4)return NO;
  *x=t.m11;*y=t.m22;return YES;
 }
-static id NB27ApertureController(UIView *card) {
- Class apCls=NSClassFromString(@"SBSystemApertureController");
- if(!apCls)return nil;
- SEL apSel=NSSelectorFromString(@"systemApertureController");
- UIWindowScene *ws=card.window.windowScene;
- if(ws&&[ws respondsToSelector:apSel]) {
-  id ctrl=((id(*)(id,SEL))objc_msgSend)(ws,apSel);
-  if(ctrl&&[ctrl isKindOfClass:apCls])return ctrl;
- }
- for(UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-  if([scene respondsToSelector:apSel]) {
-   id ctrl=((id(*)(id,SEL))objc_msgSend)(scene,apSel);
-   if(ctrl&&[ctrl isKindOfClass:apCls])return ctrl;
-  }
- }
- return nil;
-}
-static void NB27TriggerSystemAperture(UIView *card,BOOL exit,double delay) {
- id ctrl=NB27ApertureController(card);
- if(!ctrl) {
-  NB27Diagnostic(@"aperture-miss",@"SBSystemApertureController unavailable");
-  return;
- }
- void (^fire)(void)=^{
-  @try {
-   SEL keyLineSel=NSSelectorFromString(@"requireKeyLineAssertionForTransition");
-   if([ctrl respondsToSelector:keyLineSel]) {
-    id assertion=((id(*)(id,SEL))objc_msgSend)(ctrl,keyLineSel);
-    SEL invSel=NSSelectorFromString(@"invalidate");
-    if(assertion&&[assertion respondsToSelector:invSel]) {
-     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.45*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-      @try { ((void(*)(id,SEL))objc_msgSend)(assertion,invSel); } @catch(NSException *e) { (void)e; }
-     });
-    }
-   }
-   if(!exit) {
-    SEL ejSel=NSSelectorFromString(@"animateTransitionEjectionStretchWithVelocityVector:");
-    if([ctrl respondsToSelector:ejSel]) {
-     ((void(*)(id,SEL,CGPoint))objc_msgSend)(ctrl,ejSel,CGPointMake(0.0,1400.0));
-     NB27Diagnostic(@"aperture-pulse",@"ejection-stretch");
-    }
-   } else {
-    SEL acSel=NSSelectorFromString(@"animateTransitionAcceptanceBounceWithVelocityVector:triggeredBlock:");
-    if([ctrl respondsToSelector:acSel]) {
-     ((void(*)(id,SEL,CGPoint,id))objc_msgSend)(ctrl,acSel,CGPointMake(0.0,-1400.0),nil);
-     NB27Diagnostic(@"aperture-pulse",@"acceptance-bounce");
-    }
-   }
-  } @catch(NSException *e) {
-   NB27Diagnostic(@"aperture-err",e.reason?:@"exception");
-  }
- };
- if(delay>0.01) {
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),fire);
- } else {
-  fire();
- }
-}
 static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSize *outSize) {
  UIWindow *win=card.window;UIView *parent=card.superview;
  if(!win||!parent||!outOrigin||!outSize)return NO;
@@ -377,30 +319,39 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
  NB27Diagnostic(@"origin-ready",[NSString stringWithFormat:@"mode=%ld dx=%.1f dy=%.1f sx=%.2f sy=%.2f",(long)NB27OriginMode,dx,dy,compactScaleX,compactScaleY]);
  return YES;
 }
-static double NB27IslandSpring(double p,double elasticity) {
+static double NB27IslandPosSpring(double p,double elasticity) {
  if(p<=0.0)return 0.0;
  if(p>=1.0)return 1.0;
  double e=NB27Clamp(elasticity,0.0,2.0);
- double zeta=fmax(0.48,0.86-0.20*e);
- double omega=6.0;
- double wd=omega*sqrt(1.0-zeta*zeta);
- double env=exp(-zeta*omega*p);
- double raw=1.0-env*(cos(wd*p)+(zeta/sqrt(1.0-zeta*zeta))*sin(wd*p));
- // Smoothly pin final 14% to exactly 1.0 with zero discontinuity.
- double tail=NB27Clamp((p-0.86)/0.14,0.0,1.0);
+ double k=5.6;
+ double w=3.8+1.5*e;
+ double raw=1.0-exp(-k*p)*cos(w*p);
+ double tail=NB27Clamp((p-0.90)/0.10,0.0,1.0);
+ double blend=tail*tail*(3.0-2.0*tail);
+ return raw*(1.0-blend)+blend;
+}
+static double NB27IslandScaleSpring(double p,double elasticity) {
+ if(p<=0.0)return 0.0;
+ if(p>=1.0)return 1.0;
+ double e=NB27Clamp(elasticity,0.0,2.0);
+ double ps=pow(p,1.38);
+ double k=5.4;
+ double w=3.6+1.5*e;
+ double raw=1.0-exp(-k*ps)*cos(w*ps);
+ double tail=NB27Clamp((p-0.90)/0.10,0.0,1.0);
  double blend=tail*tail*(3.0-2.0*tail);
  return raw*(1.0-blend)+blend;
 }
 static double NB27IslandOpacityIn(double p) {
  if(p<=0.0)return 0.0;
- if(p>=0.08)return 1.0;
- double u=p/0.08;
+ if(p>=0.06)return 1.0;
+ double u=p/0.06;
  return u*u*(3.0-2.0*u);
 }
 static double NB27IslandOpacityOut(double p) {
- if(p<=0.82)return 1.0;
+ if(p<=0.84)return 1.0;
  if(p>=1.0)return 0.0;
- double u=(p-0.82)/0.18;
+ double u=(p-0.84)/0.16;
  return 1.0-u*u*(3.0-2.0*u);
 }
 static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
@@ -421,19 +372,20 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
   s.delayedEntrance=NO;
  }
  s.timeAnchor=(NB27CompactAnchor){0};
- double duration=(NB27OriginMode==0)?fmax(0.56,0.82*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
+ double duration=(NB27OriginMode==0)?fmax(0.54,0.76*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
  double w=CGRectGetWidth(card.bounds),h=CGRectGetHeight(card.bounds);
  CGPoint anchor=card.layer.anchorPoint;
  NSMutableArray *sx=[NSMutableArray new],*sy=[NSMutableArray new],*px=[NSMutableArray new],*py=[NSMutableArray new],*alpha=[NSMutableArray new];
  if(NB27OriginMode==0) {
   for(NSUInteger i=0;i<NB27SampleCount;i++) {
    double p=(double)i/(NB27SampleCount-1);
-   double u=NB27IslandSpring(p,s.elasticity);
-   double curSX=(s.compactScaleX+(1.0-s.compactScaleX)*u)*s.baseScaleX;
-   double curSY=(s.compactScaleY+(1.0-s.compactScaleY)*u)*s.baseScaleY;
+   double uPos=NB27IslandPosSpring(p,s.elasticity);
+   double uScale=NB27IslandScaleSpring(p,s.elasticity);
+   double curSX=(s.compactScaleX+(1.0-s.compactScaleX)*uScale)*s.baseScaleX;
+   double curSY=(s.compactScaleY+(1.0-s.compactScaleY)*uScale)*s.baseScaleY;
    double addSX=curSX-s.baseScaleX,addSY=curSY-s.baseScaleY;
-   double addX=fma(addSX,w*(anchor.x-0.5),s.compactDX*(1.0-u));
-   double addY=fma(addSY,h*(anchor.y-0.5),s.compactDY*(1.0-u));
+   double addX=fma(addSX,w*(anchor.x-0.5),s.compactDX*(1.0-uPos));
+   double addY=fma(addSY,h*(anchor.y-0.5),s.compactDY*(1.0-uPos));
    [sx addObject:@(addSX)];[sy addObject:@(addSY)];
    [px addObject:@(addX)];[py addObject:@(addY)];
    [alpha addObject:@(NB27IslandOpacityIn(p)-1.0)];
@@ -462,7 +414,6 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
  g.removedOnCompletion=YES;g.delegate=s;NB27SetFrameRate(g,card);
  s.startedAt=now;s.deadline=now+duration+.15;
  [card.layer addAnimation:g forKey:NB27EntranceKey];
- if(NB27OriginMode==0){NB27TriggerSystemAperture(card,NO,0.0);}
  NB27Expire(s,duration+.15);
 }
 static void NB27AnimateExit(NB27SASession *s) {
@@ -487,13 +438,14 @@ static void NB27AnimateExit(NB27SASession *s) {
  if(NB27OriginMode==0) {
   for(NSUInteger i=0;i<NB27SampleCount;i++) {
    double progress=(double)i/(NB27SampleCount-1);
-   double u=progress*progress*(3.0-2.0*progress);
-   double curSX=(1.0+(s.compactScaleX-1.0)*u)*s.baseScaleX;
-   double curSY=(1.0+(s.compactScaleY-1.0)*u)*s.baseScaleY;
+   double uPos=progress*progress*(3.0-2.0*progress);
+   double uScale=pow(progress,0.78);
+   double curSX=(1.0+(s.compactScaleX-1.0)*uScale)*s.baseScaleX;
+   double curSY=(1.0+(s.compactScaleY-1.0)*uScale)*s.baseScaleY;
    double addSX=curSX-s.baseScaleX,addSY=curSY-s.baseScaleY;
-   double addX=fma(addSX,w*(anchor.x-0.5),s.compactDX*u);
-   double addY=fma(addSY,h*(anchor.y-0.5),s.compactDY*u);
-   double blend=u;
+   double addX=fma(addSX,w*(anchor.x-0.5),s.compactDX*uPos);
+   double addY=fma(addSY,h*(anchor.y-0.5),s.compactDY*uPos);
+   double blend=uPos;
    [sx addObject:@(addSX)];[sy addObject:@(addSY)];
    [px addObject:@(fma(blend,s.exitAdjustmentX,addX))];
    [py addObject:@(fma(blend,s.exitAdjustmentY,addY))];
@@ -517,7 +469,6 @@ static void NB27AnimateExit(NB27SASession *s) {
  g.duration=s.exitDuration;g.beginTime=[card.layer convertTime:now fromLayer:nil];
  g.fillMode=kCAFillModeBoth;g.removedOnCompletion=NO;g.delegate=s;NB27SetFrameRate(g,card);
  [card.layer addAnimation:g forKey:NB27ExitKey];
- if(NB27OriginMode==0){NB27TriggerSystemAperture(card,YES,s.exitDuration*0.50);}
  NB27CompactAnimateExit(s.compactTicket,s.exitDuration);
  NB27Expire(s,s.nativeDuration+.15);
 }
@@ -664,6 +615,16 @@ static void NB27StagePending(NB27SASession *old) {
  NB27Expire(pending,.5);
 }
 static void (*NB27OriginalAnimate)(id,SEL,id);
+static void (*NB27OriginalCustomAnimate)(id,SEL,id);
+static NSString *const NB27AnimateReentryKey=@"com.ning.27banneranimation.reentry";
+static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransitioning> context);
+static void NB27CustomAnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransitioning> context) {
+ NSMutableDictionary *td=[NSThread currentThread].threadDictionary;
+ if(td[NB27AnimateReentryKey]) { NB27OriginalCustomAnimate(animator,cmd,context); return; }
+ td[NB27AnimateReentryKey]=@YES;
+ @try { NB27AnimateHook(animator,cmd,context); }
+ @finally { [td removeObjectForKey:NB27AnimateReentryKey]; }
+}
 static void (*NB27OriginalAdd)(id,SEL,CAAnimation *,NSString *);
 static void (*NB27OriginalWillDisappear)(id,SEL,id,id);
 static void (*NB27OriginalDidDisappear)(id,SEL,id,id);
@@ -671,8 +632,12 @@ static void (*NB27OriginalInteraction)(id,SEL,id);
 static void (*NB27OriginalViewInteraction)(id,SEL,id);
 static void (*NB27OriginalLongLook)(id,SEL,id);
 static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransitioning> context) {
+ void (*origFn)(id,SEL,id)=NB27OriginalAnimate;
+ static Class customCls;
+ if(!customCls)customCls=NSClassFromString(@"SBBannerCustomTransitionAnimator");
+ if(customCls&&[animator isKindOfClass:customCls]&&NB27OriginalCustomAnimate)origFn=NB27OriginalCustomAnimate;
  static unsigned hookLogCount=0;
- if(hookLogCount<16) {
+ if(hookLogCount<48) {
   hookLogCount++;
   UIViewController *t=[context viewControllerForKey:UITransitionContextToViewControllerKey];
   UIViewController *f=[context viewControllerForKey:UITransitionContextFromViewControllerKey];
@@ -682,7 +647,7 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
  if(!NB27Enabled()) {
   for(NB27SASession *s in NB27Sessions.allObjects)NB27End(s);
   NB27BeginNativeExit(animator,context);
-  NB27OriginalAnimate(animator,cmd,context);
+  origFn(animator,cmd,context);
   if(context.transitionWasCancelled)NB27AbortNativeExit([context viewControllerForKey:UITransitionContextFromViewControllerKey]);
   return;
  }
@@ -705,7 +670,7 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
    if(validFrom)NB27ClearController(from);
    if(validTo)NB27ClearController(to);
    if(!context.isInteractive)NB27BeginNativeExit(animator,context);
-   NB27OriginalAnimate(animator,cmd,context);
+   origFn(animator,cmd,context);
    if(context.transitionWasCancelled&&from)NB27AbortNativeExit(from);
    return;
   }
@@ -736,14 +701,14 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
    if(validFrom)NB27ClearController(from);
    if(validTo)NB27ClearController(to);
    NB27BeginNativeExit(animator,context);
-   NB27OriginalAnimate(animator,cmd,context);
+   origFn(animator,cmd,context);
    if(context.transitionWasCancelled&&from)NB27AbortNativeExit(from);
    return;
   }
   double nativeDuration=NB27NativeExitDuration(animator,context);
   double delay=fmax(nativeDuration,outgoing.exitDuration>0?outgoing.exitDuration:0);
   incoming.deadline=CACurrentMediaTime()+delay+NB27ScaledDuration(incoming.transitionScale)+.2;
-  NB27OriginalAnimate(animator,cmd,context);
+  origFn(animator,cmd,context);
   if(context.transitionWasCancelled) { NB27End(incoming);NB27End(outgoing);return; }
   NB27AnimateExit(outgoing);
   __weak NB27SASession *weakIncoming=incoming;
@@ -780,7 +745,7 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
   else if(pending)NB27End(pending);
  }
  if(context.isInteractive&&dismissing&&validFrom) {
-  NB27OriginalAnimate(animator,cmd,context);
+  origFn(animator,cmd,context);
   id<UIViewControllerTransitionCoordinator> coordinator=from.transitionCoordinator;
   if(!coordinator) {
    if(context.transitionWasCancelled)NB27CancelPendingForTransition(from,generation);
@@ -825,7 +790,7 @@ static void NB27AnimateHook(id animator,SEL cmd,id<UIViewControllerContextTransi
    NB27GuardPath(incoming,card,context.containerView);
   }
  }
- NB27OriginalAnimate(animator,cmd,context);
+ origFn(animator,cmd,context);
  if(context.transitionWasCancelled){NB27End(incoming);NB27End(outgoing);return;}
  NB27AnimateExit(outgoing);
  if(incoming.active) {
@@ -976,7 +941,7 @@ static double NB27BannerTransitionDuration(id self,SEL cmd,id transition) {
  double duration=NB27OriginalBannerTransitionDuration(self,cmd,transition);
  if(NB27Enabled()&&isfinite(duration)&&duration>0) {
   if(NB27OriginMode==0) {
-   duration=fmax(0.46,fmax(duration,0.62)*NB27Clamp(NB27TransitionScale,0.5,2.0));
+   duration=fmax(0.58,0.80*NB27Clamp(NB27TransitionScale,0.5,2.0));
   } else {
    duration*=NB27TransitionScale;
   }
@@ -1064,7 +1029,12 @@ static void NB27Install(void) {
  }
  NB27Hook(CALayer.class,@"addAnimation:forKey:",(IMP)NB27AddHook,(IMP *)&NB27OriginalAdd,&layerDone,2);
  // Do not enter the custom transition path before the layer guard is installed.
- if(layerDone)NB27Hook(animator,@"animateTransition:",(IMP)NB27AnimateHook,(IMP *)&NB27OriginalAnimate,&animateDone,1);
+ if(layerDone) {
+  NB27Hook(animator,@"animateTransition:",(IMP)NB27AnimateHook,(IMP *)&NB27OriginalAnimate,&animateDone,1);
+  static BOOL customAnimateDone=NO;
+  Class customAnimator=NSClassFromString(@"SBBannerCustomTransitionAnimator");
+  if(customAnimator)NB27Hook(customAnimator,@"animateTransition:",(IMP)NB27CustomAnimateHook,(IMP *)&NB27OriginalCustomAnimate,&customAnimateDone,1);
+ }
  NB27Hook(destination,@"presentableWillDisappearAsBanner:withReason:",(IMP)NB27WillDisappear,(IMP *)&NB27OriginalWillDisappear,&willDone,2);
  NB27Hook(destination,@"presentableDidDisappearAsBanner:withReason:",(IMP)NB27DidDisappear,(IMP *)&NB27OriginalDidDisappear,&didDone,2);
  NB27Hook(destination,@"userInteractionWillBeginForBannerForPresentable:",(IMP)NB27Interaction,(IMP *)&NB27OriginalInteraction,&interactionDone,1);
@@ -1080,7 +1050,7 @@ __attribute__((constructor)) static void NB27Initialize(void) {
  @autoreleasepool {
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
   NB27DiagnosticReset();
-  NB27Diagnostic(@"ctor-enter",@"ver=1.0.10");
+  NB27Diagnostic(@"ctor-enter",@"ver=1.0.11");
   NSOperatingSystemVersion version=NSProcessInfo.processInfo.operatingSystemVersion;
   if(version.majorVersion<15||version.majorVersion>=18){NB27Diagnostic(@"ctor-skip",[NSString stringWithFormat:@"os=%ld",(long)version.majorVersion]);return;}
   dispatch_async(dispatch_get_main_queue(),^{

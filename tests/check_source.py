@@ -7,7 +7,7 @@ import re
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXPECTED_DOMAIN = "com.ning.27banneranimation"
-EXPECTED_VERSION = "1.0.10"
+EXPECTED_VERSION = "1.0.11"
 
 # 1. Check build.py version matches Info.plist
 build_py = (ROOT / "tools/build.py").read_text(encoding="utf-8")
