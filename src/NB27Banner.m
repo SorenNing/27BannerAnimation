@@ -307,8 +307,8 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
    }
   }
  }
- double compactScaleX=(NB27OriginMode==0)?0.08:NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
- double compactScaleY=(NB27OriginMode==0)?0.08:NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
+ double compactScaleX=(NB27OriginMode==0)?0.02:NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
+ double compactScaleY=(NB27OriginMode==0)?0.02:NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
  CGPoint visualCenter=[card.layer convertPoint:CGPointMake(CGRectGetMidX(card.bounds),CGRectGetMidY(card.bounds))
   toLayer:card.superview.layer];
  double dx=origin.x-visualCenter.x,dy=origin.y-visualCenter.y;
@@ -336,16 +336,17 @@ static double NB27IslandScaleSpring(double p,double elasticity) {
  if(p<=0.0)return 0.0;
  if(p>=1.0)return 1.0;
  double e=NB27Clamp(elasticity,0.0,2.0);
- // Spend 0..0.72 visibly growing from 0.08 -> 1.00 so ts=1.0 (0.52s) looks crisp & obvious
+ // Stay genuinely tiny early (0.02 -> 0.14 -> 0.25 over first 35%), then bloom smoothly to 1.0 by 0.74
  double base=1.0;
- if(p<0.72) {
-  double u=p/0.72;
-  base=0.32*u+0.68*(u*u*(3.0-2.0*u));
+ if(p<0.74) {
+  double u=p/0.74;
+  double uPow=pow(u,2.15);
+  base=uPow*(3.0-2.0*uPow)*0.55+uPow*0.45;
  }
- // Smooth C1 elastic overshoot over 0.52..1.00 (no harsh kink, crisp settle)
+ // Smooth C1 elastic overshoot over 0.56..1.00
  double ov=0.0;
- if(p>0.52) {
-  double u2=(p-0.52)/0.48;
+ if(p>0.56) {
+  double u2=(p-0.56)/0.44;
   double s=sin(M_PI*u2);
   ov=0.048*e*s*s*(1.0-u2)*2.4;
  }
@@ -353,8 +354,8 @@ static double NB27IslandScaleSpring(double p,double elasticity) {
 }
 static double NB27IslandOpacityIn(double p) {
  if(p<=0.0)return 0.0;
- if(p>=0.06)return 1.0;
- double u=p/0.06;
+ if(p>=0.04)return 1.0;
+ double u=p/0.04;
  return u*u*(3.0-2.0*u);
 }
 static double NB27IslandOpacityOut(double p) {
