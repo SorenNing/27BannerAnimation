@@ -75,11 +75,8 @@ static double NB27NativeExitDuration(id animator,id<UIViewControllerContextTrans
 @property(nonatomic,weak) UIViewController *controller;
 @property(nonatomic,weak) UIView *card;
 @property(nonatomic,strong) NSHashTable<CALayer *> *guardedLayers;
-@property(nonatomic,strong) CAShapeLayer *bridgeLayer;
 @property(nonatomic,copy) NSArray<NB27SAPose *> *heldPoses;
-@property(nonatomic) BOOL active,exiting,motionOriginReady,retentionOnly,delayedEntrance,islandOriginValid;
-@property(nonatomic) CGPoint islandOrigin;
-@property(nonatomic) CGSize islandSize;
+@property(nonatomic) BOOL active,exiting,motionOriginReady,retentionOnly,delayedEntrance;
 @property(nonatomic) float savedEntranceOpacity;
 @property(nonatomic) NSUInteger compactTicket;
 @property(nonatomic) double compactDX,compactDY,compactScaleX,compactScaleY,baseScaleX,baseScaleY;
@@ -120,13 +117,11 @@ static void NB27RemoveCardAnimations(UIView *card) {
 static void NB27ReleaseExitVisual(NB27SASession *s) {
  if(!s)return;
  NB27RemoveCardAnimations(s.card);
- if(s.bridgeLayer){[s.bridgeLayer removeAllAnimations];[s.bridgeLayer removeFromSuperlayer];s.bridgeLayer=nil;}
  for(CALayer *layer in s.guardedLayers.allObjects)[layer removeAnimationForKey:NB27BaseKey];
  s.deadline=0;
 }
 static void NB27End(NB27SASession *s) {
  if(!s)return;[NB27Sessions removeObject:s];
- if(s.bridgeLayer){[s.bridgeLayer removeAllAnimations];[s.bridgeLayer removeFromSuperlayer];s.bridgeLayer=nil;}
  UIViewController *c=s.controller;
  if(s.delayedEntrance) {
   UIView *card=s.card;
@@ -370,8 +365,8 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
    }
   }
  }
- double compactScaleX=NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
- double compactScaleY=NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
+ double compactScaleX=(NB27OriginMode==0)?0.12:NB27ReferenceCompactScale(pillSize.width,CGRectGetWidth(card.bounds)*baseX);
+ double compactScaleY=(NB27OriginMode==0)?0.10:NB27ReferenceCompactScale(pillSize.height,CGRectGetHeight(card.bounds)*baseY);
  CGPoint visualCenter=[card.layer convertPoint:CGPointMake(CGRectGetMidX(card.bounds),CGRectGetMidY(card.bounds))
   toLayer:card.superview.layer];
  double dx=origin.x-visualCenter.x,dy=origin.y-visualCenter.y;
@@ -379,155 +374,33 @@ static BOOL NB27MeasureCompactOrigin(NB27SASession *s,UIView *card) {
   NB27Diagnostic(@"origin-fallback",@"origin outside supported card coordinate range");return YES;
  }
  s.compactDX=dx;s.compactDY=dy;s.compactScaleX=compactScaleX;s.compactScaleY=compactScaleY;s.motionOriginReady=YES;
- if(NB27OriginMode==0){s.islandOrigin=origin;s.islandSize=pillSize;s.islandOriginValid=YES;}
  NB27Diagnostic(@"origin-ready",[NSString stringWithFormat:@"mode=%ld dx=%.1f dy=%.1f sx=%.2f sy=%.2f",(long)NB27OriginMode,dx,dy,compactScaleX,compactScaleY]);
  return YES;
-}
-static CGPathRef NB27CreateIslandDropPath(CGPoint islandCenter,CGFloat islandW,CGFloat islandH,CGFloat dropY,CGFloat dropW,CGFloat dropR) {
- CGFloat halfW=islandW*0.5,halfH=islandH*0.5;
- CGFloat topY=islandCenter.y-halfH,leftX=islandCenter.x-halfW,rightX=islandCenter.x+halfW;
- CGFloat shoulderY=islandCenter.y+halfH*0.30;
- CGFloat dHalfW=fmax(8.0,dropW*0.5);
- CGFloat effDropY=fmax(shoulderY+4.0,dropY);
- CGFloat span=effDropY-shoulderY;
- CGFloat waistR=fmin(halfW,dHalfW+fmax(0.0,halfW-dHalfW)*0.22);
- CGMutablePathRef p=CGPathCreateMutable();
- CGPathMoveToPoint(p,NULL,leftX+halfH,topY);
- CGPathAddLineToPoint(p,NULL,rightX-halfH,topY);
- CGPathAddCurveToPoint(p,NULL,rightX-halfH*0.35,topY,rightX,islandCenter.y-halfH*0.45,rightX-1.0,shoulderY);
- CGPathAddCurveToPoint(p,NULL,rightX-1.0,shoulderY+span*0.42,islandCenter.x+waistR,effDropY-dropR*0.65,islandCenter.x+dHalfW,effDropY);
- CGPathAddCurveToPoint(p,NULL,islandCenter.x+dHalfW*0.72,effDropY+dropR*1.12,islandCenter.x-dHalfW*0.72,effDropY+dropR*1.12,islandCenter.x-dHalfW,effDropY);
- CGPathAddCurveToPoint(p,NULL,islandCenter.x-waistR,effDropY-dropR*0.65,leftX+1.0,shoulderY+span*0.42,leftX+1.0,shoulderY);
- CGPathAddCurveToPoint(p,NULL,leftX,islandCenter.y-halfH*0.45,leftX+halfH*0.35,topY,leftX+halfH,topY);
- CGPathCloseSubpath(p);
- return p;
-}
-static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration,BOOL exit) {
- if(s.bridgeLayer){[s.bridgeLayer removeAllAnimations];[s.bridgeLayer removeFromSuperlayer];s.bridgeLayer=nil;}
- UIWindow *win=card.window;CALayer *host=card.superview.layer;
- if(!win||!host)return;
- CGRect wb=win.bounds;UIEdgeInsets safe=win.safeAreaInsets;
- BOOL portrait=wb.size.height>=wb.size.width;
- if(!portrait||safe.top<36.0)return;
- CGFloat islandW=(safe.top>=50.0)?126.0:116.0;
- CGFloat islandH=(safe.top>=50.0)?36.67:32.0;
- CGPoint islandCenter=CGPointZero;
- if(s.islandOriginValid) {
-  islandCenter=s.islandOrigin;
- } else {
-  CGSize unused=CGSizeZero;
-  if(!NB27MeasureDynamicIslandOrigin(card,&islandCenter,&unused))return;
- }
- // Use a compact local layer centered on the Dynamic Island (never full-screen).
- CGFloat boxW=islandW+44.0,boxH=islandH+110.0;
- CGPoint localCenter=CGPointMake(boxW*0.5,islandH*0.5+6.0);
- CGFloat settledTop=localCenter.y+islandH*0.5;
- CAShapeLayer *bridge=[CAShapeLayer layer];
- bridge.frame=CGRectMake(islandCenter.x-boxW*0.5,islandCenter.y-localCenter.y,boxW,boxH);
- bridge.masksToBounds=NO;
- bridge.zPosition=100.0;
- host.masksToBounds=NO;
- bridge.fillColor=[UIColor blackColor].CGColor;
- bridge.strokeColor=[UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
- bridge.lineWidth=1.2;
- bridge.shadowColor=[UIColor blackColor].CGColor;
- bridge.shadowOpacity=0.50;
- bridge.shadowRadius=8.0;
- bridge.shadowOffset=CGSizeMake(0,3.0);
- [host insertSublayer:bridge above:card.layer];
- s.bridgeLayer=bridge;
- const NSUInteger steps=64;
- NSMutableArray *paths=[NSMutableArray arrayWithCapacity:steps];
- NSMutableArray *opacities=[NSMutableArray arrayWithCapacity:steps];
- for(NSUInteger i=0;i<steps;i++) {
-  double p=(double)i/(steps-1);
-  double stretch=0.0,dropW=islandW*0.50,dropR=14.0,op=1.0;
-  if(!exit) {
-   // Entrance: smooth black droplet stretches 46pt out of Dynamic Island (0..0.32)
-   // while banner blooms out (0.10..0.32), then smoothly retracts into island (0.32..0.56).
-   if(p<0.32) {
-    double u=p/0.32;
-    double ease=sin(u*M_PI_2);
-    stretch=ease*46.0;
-    dropW=islandW*(0.64-0.22*ease);
-    dropR=15.0+9.0*ease;
-    op=1.0;
-   } else if(p<0.56) {
-    double u=(p-0.32)/0.24;
-    double retract=1.0-u*u*(3.0-2.0*u);
-    stretch=retract*46.0;
-    dropW=islandW*(0.42+0.24*(1.0-retract));
-    dropR=8.0+16.0*retract;
-    op=(u<0.60)?1.0:(1.0-(u-0.60)/0.40);
-   } else {
-    stretch=0.0;dropW=islandW*0.66;dropR=6.0;op=0.0;
-   }
-  } else {
-   // Exit: hidden early (0..0.22), reaches down 38pt at Dynamic Island to catch banner (0.22..0.62),
-   // smoothly sucks back into island (0.62..0.96).
-   if(p<0.22) {
-    stretch=0.0;dropW=islandW*0.60;dropR=6.0;op=0.0;
-   } else if(p<0.62) {
-    double u=(p-0.22)/0.40;
-    double ease=u*u*(3.0-2.0*u);
-    stretch=ease*38.0;
-    dropW=islandW*(0.58-0.18*ease);
-    dropR=10.0+10.0*ease;
-    op=fmin(1.0,u/0.22);
-   } else if(p<0.96) {
-    double u=(p-0.62)/0.34;
-    double retract=1.0-u*u*(3.0-2.0*u);
-    stretch=retract*38.0;
-    dropW=islandW*(0.40+0.24*(1.0-retract));
-    dropR=7.0+13.0*retract;
-    op=(u<0.75)?1.0:(1.0-(u-0.75)/0.25);
-   } else {
-    stretch=0.0;dropW=islandW*0.62;dropR=6.0;op=0.0;
-   }
-  }
-  CGPathRef path=NB27CreateIslandDropPath(localCenter,islandW,islandH,settledTop+stretch,dropW,dropR);
-  [paths addObject:(__bridge id)path];
-  CGPathRelease(path);
-  [opacities addObject:@(op)];
- }
- CAKeyframeAnimation *pa=[CAKeyframeAnimation animationWithKeyPath:@"path"];
- pa.values=paths;pa.duration=duration;pa.calculationMode=kCAAnimationLinear;
- pa.fillMode=kCAFillModeBoth;pa.removedOnCompletion=NO;
- CAKeyframeAnimation *oa=[CAKeyframeAnimation animationWithKeyPath:@"opacity"];
- oa.values=opacities;oa.duration=duration;oa.calculationMode=kCAAnimationLinear;
- oa.fillMode=kCAFillModeBoth;oa.removedOnCompletion=NO;
- CAAnimationGroup *bg=[CAAnimationGroup animation];
- bg.animations=@[pa,oa];bg.duration=duration;
- bg.beginTime=[bridge convertTime:CACurrentMediaTime() fromLayer:nil];
- bg.fillMode=kCAFillModeBoth;bg.removedOnCompletion=NO;
- NB27SetFrameRate(bg,card);
- bridge.opacity=0.0;
- [bridge addAnimation:bg forKey:@"com.ning.27banneranimation.bridge"];
 }
 static double NB27IslandSpring(double p,double elasticity) {
  if(p<=0.0)return 0.0;
  if(p>=1.0)return 1.0;
  double e=NB27Clamp(elasticity,0.0,2.0);
- double zeta=fmax(0.48,0.92-0.20*e);
- double omega=6.8;
+ double zeta=fmax(0.48,0.86-0.20*e);
+ double omega=6.0;
  double wd=omega*sqrt(1.0-zeta*zeta);
  double env=exp(-zeta*omega*p);
  double raw=1.0-env*(cos(wd*p)+(zeta/sqrt(1.0-zeta*zeta))*sin(wd*p));
- // Smoothly pin final 12% to exactly 1.0 with zero discontinuity.
- double tail=NB27Clamp((p-0.88)/0.12,0.0,1.0);
+ // Smoothly pin final 14% to exactly 1.0 with zero discontinuity.
+ double tail=NB27Clamp((p-0.86)/0.14,0.0,1.0);
  double blend=tail*tail*(3.0-2.0*tail);
  return raw*(1.0-blend)+blend;
 }
 static double NB27IslandOpacityIn(double p) {
- if(p<=0.10)return 0.0;
- if(p>=0.32)return 1.0;
- double u=(p-0.10)/0.22;
+ if(p<=0.0)return 0.0;
+ if(p>=0.08)return 1.0;
+ double u=p/0.08;
  return u*u*(3.0-2.0*u);
 }
 static double NB27IslandOpacityOut(double p) {
- if(p<=0.68)return 1.0;
+ if(p<=0.82)return 1.0;
  if(p>=1.0)return 0.0;
- double u=(p-0.68)/0.32;
+ double u=(p-0.82)/0.18;
  return 1.0-u*u*(3.0-2.0*u);
 }
 static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
@@ -548,7 +421,7 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
   s.delayedEntrance=NO;
  }
  s.timeAnchor=(NB27CompactAnchor){0};
- double duration=(NB27OriginMode==0)?fmax(0.58,0.92*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
+ double duration=(NB27OriginMode==0)?fmax(0.56,0.82*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
  double w=CGRectGetWidth(card.bounds),h=CGRectGetHeight(card.bounds);
  CGPoint anchor=card.layer.anchorPoint;
  NSMutableArray *sx=[NSMutableArray new],*sy=[NSMutableArray new],*px=[NSMutableArray new],*py=[NSMutableArray new],*alpha=[NSMutableArray new];
@@ -589,7 +462,7 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
  g.removedOnCompletion=YES;g.delegate=s;NB27SetFrameRate(g,card);
  s.startedAt=now;s.deadline=now+duration+.15;
  [card.layer addAnimation:g forKey:NB27EntranceKey];
- if(NB27OriginMode==0){NB27AttachIslandBridge(s,card,duration,NO);NB27TriggerSystemAperture(card,NO,0.0);}
+ if(NB27OriginMode==0){NB27TriggerSystemAperture(card,NO,0.0);}
  NB27Expire(s,duration+.15);
 }
 static void NB27AnimateExit(NB27SASession *s) {
@@ -644,7 +517,7 @@ static void NB27AnimateExit(NB27SASession *s) {
  g.duration=s.exitDuration;g.beginTime=[card.layer convertTime:now fromLayer:nil];
  g.fillMode=kCAFillModeBoth;g.removedOnCompletion=NO;g.delegate=s;NB27SetFrameRate(g,card);
  [card.layer addAnimation:g forKey:NB27ExitKey];
- if(NB27OriginMode==0){NB27AttachIslandBridge(s,card,s.exitDuration,YES);NB27TriggerSystemAperture(card,YES,s.exitDuration*0.50);}
+ if(NB27OriginMode==0){NB27TriggerSystemAperture(card,YES,s.exitDuration*0.50);}
  NB27CompactAnimateExit(s.compactTicket,s.exitDuration);
  NB27Expire(s,s.nativeDuration+.15);
 }
