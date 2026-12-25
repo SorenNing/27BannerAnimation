@@ -1,6 +1,6 @@
 Package: com.ning.27banneranimation
 Name: 27BannerAnimation
-Version: 1.0.11
+Version: 1.0.12
 Architecture: iphoneos-arm64e
 Description: 独立版 iOS 27 通知横幅弹性进出场动画与收起指示条，支持自定义弹性、时长与停留倍率。
 Maintainer: Ning

@@ -323,24 +323,33 @@ static double NB27IslandPosSpring(double p,double elasticity) {
  if(p<=0.0)return 0.0;
  if(p>=1.0)return 1.0;
  double e=NB27Clamp(elasticity,0.0,2.0);
- double k=5.6;
- double w=3.8+1.5*e;
- double raw=1.0-exp(-k*p)*cos(w*p);
- double tail=NB27Clamp((p-0.90)/0.10,0.0,1.0);
- double blend=tail*tail*(3.0-2.0*tail);
- return raw*(1.0-blend)+blend;
+ double rise=1.0-pow(1.0-p,2.6);
+ double ov=0.0;
+ if(p>0.35) {
+  double u=(p-0.35)/0.65;
+  double s=sin(M_PI*u);
+  ov=0.045*e*s*s*(1.0-u)*2.2;
+ }
+ return rise+ov;
 }
 static double NB27IslandScaleSpring(double p,double elasticity) {
  if(p<=0.0)return 0.0;
  if(p>=1.0)return 1.0;
  double e=NB27Clamp(elasticity,0.0,2.0);
- double ps=pow(p,1.38);
- double k=5.4;
- double w=3.6+1.5*e;
- double raw=1.0-exp(-k*ps)*cos(w*ps);
- double tail=NB27Clamp((p-0.90)/0.10,0.0,1.0);
- double blend=tail*tail*(3.0-2.0*tail);
- return raw*(1.0-blend)+blend;
+ // Spend 0..0.72 visibly growing from 0.08 -> 1.00 so ts=1.0 (0.52s) looks crisp & obvious
+ double base=1.0;
+ if(p<0.72) {
+  double u=p/0.72;
+  base=0.32*u+0.68*(u*u*(3.0-2.0*u));
+ }
+ // Smooth C1 elastic overshoot over 0.52..1.00 (no harsh kink, crisp settle)
+ double ov=0.0;
+ if(p>0.52) {
+  double u2=(p-0.52)/0.48;
+  double s=sin(M_PI*u2);
+  ov=0.048*e*s*s*(1.0-u2)*2.4;
+ }
+ return base+ov;
 }
 static double NB27IslandOpacityIn(double p) {
  if(p<=0.0)return 0.0;
@@ -372,7 +381,7 @@ static void NB27AnimateEntrance(NB27SASession *s,UIView *card) {
   s.delayedEntrance=NO;
  }
  s.timeAnchor=(NB27CompactAnchor){0};
- double duration=(NB27OriginMode==0)?fmax(0.54,0.76*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
+ double duration=(NB27OriginMode==0)?fmax(0.36,0.52*NB27Clamp(s.transitionScale,0.5,2.0)):NB27ScaledDuration(s.transitionScale);
  double w=CGRectGetWidth(card.bounds),h=CGRectGetHeight(card.bounds);
  CGPoint anchor=card.layer.anchorPoint;
  NSMutableArray *sx=[NSMutableArray new],*sy=[NSMutableArray new],*px=[NSMutableArray new],*py=[NSMutableArray new],*alpha=[NSMutableArray new];
@@ -588,9 +597,9 @@ static NB27SASession *NB27PrepareExit(id animator,id<UIViewControllerContextTran
  s.compactTicket=NB27CompactBeginExit(s.motionOriginReady);
  s.startMotionTime=start;s.nativeDuration=duration;
  if(NB27OriginMode==0) {
-  double targetExit=fmax(0.42,0.58*NB27Clamp(transitionScale,0.5,2.0));
+  double targetExit=fmax(0.26,0.36*NB27Clamp(transitionScale,0.5,2.0));
   s.exitDuration=fmin(duration*0.92,targetExit);
-  if(s.exitDuration<0.36&&duration>=0.38)s.exitDuration=duration*0.92;
+  if(s.exitDuration<0.24&&duration>=0.26)s.exitDuration=duration*0.92;
  } else {
   s.exitDuration=NB27ExitDuration(duration,start,transitionScale);
  }
@@ -941,7 +950,10 @@ static double NB27BannerTransitionDuration(id self,SEL cmd,id transition) {
  double duration=NB27OriginalBannerTransitionDuration(self,cmd,transition);
  if(NB27Enabled()&&isfinite(duration)&&duration>0) {
   if(NB27OriginMode==0) {
-   duration=fmax(0.58,0.80*NB27Clamp(NB27TransitionScale,0.5,2.0));
+   SEL presSel=NSSelectorFromString(@"isPresenting");
+   BOOL presenting=[self respondsToSelector:presSel]&&((BOOL(*)(id,SEL))objc_msgSend)(self,presSel);
+   double base=presenting?0.55:0.39;
+   duration=fmax(presenting?0.38:0.28,base*NB27Clamp(NB27TransitionScale,0.5,2.0));
   } else {
    duration*=NB27TransitionScale;
   }
@@ -1050,7 +1062,7 @@ __attribute__((constructor)) static void NB27Initialize(void) {
  @autoreleasepool {
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
   NB27DiagnosticReset();
-  NB27Diagnostic(@"ctor-enter",@"ver=1.0.11");
+  NB27Diagnostic(@"ctor-enter",@"ver=1.0.12");
   NSOperatingSystemVersion version=NSProcessInfo.processInfo.operatingSystemVersion;
   if(version.majorVersion<15||version.majorVersion>=18){NB27Diagnostic(@"ctor-skip",[NSString stringWithFormat:@"os=%ld",(long)version.majorVersion]);return;}
   dispatch_async(dispatch_get_main_queue(),^{
