@@ -304,17 +304,6 @@ static void NB27TriggerSystemAperture(UIView *card,BOOL exit,double delay) {
 static BOOL NB27MeasureDynamicIslandOrigin(UIView *card,CGPoint *outOrigin,CGSize *outSize) {
  UIWindow *win=card.window;UIView *parent=card.superview;
  if(!win||!parent||!outOrigin||!outSize)return NO;
- id ctrl=NB27ApertureController(card);
- SEL frameSel=NSSelectorFromString(@"defaultIslandFrameInCoordinateSpace:");
- if(ctrl&&[ctrl respondsToSelector:frameSel]) {
-  CGRect islandRect=((CGRect(*)(id,SEL,id))objc_msgSend)(ctrl,frameSel,parent);
-  if(isfinite(islandRect.origin.x)&&isfinite(islandRect.origin.y)&&
-     CGRectGetWidth(islandRect)>=60.0&&CGRectGetHeight(islandRect)>=18.0) {
-   *outOrigin=CGPointMake(CGRectGetMidX(islandRect),CGRectGetMidY(islandRect));
-   *outSize=CGSizeMake(fmax(60.0,CGRectGetWidth(islandRect)-14.0),fmax(16.0,CGRectGetHeight(islandRect)-8.0));
-   return YES;
-  }
- }
  CGRect wb=win.bounds;
  if(!isfinite(wb.size.width)||!isfinite(wb.size.height)||wb.size.width<100||wb.size.height<100)return NO;
  UIEdgeInsets safe=win.safeAreaInsets;
@@ -412,63 +401,71 @@ static CGPathRef NB27CreateIslandDropPath(CGPoint islandCenter,CGFloat islandW,C
 }
 static void NB27AttachIslandBridge(NB27SASession *s,UIView *card,double duration,BOOL exit) {
  if(s.bridgeLayer){[s.bridgeLayer removeAllAnimations];[s.bridgeLayer removeFromSuperlayer];s.bridgeLayer=nil;}
- UIWindow *win=card.window;CALayer *host=card.superview.layer;
- if(!win||!host)return;
- CGPoint islandCenter=CGPointZero;CGSize islandSize=CGSizeZero;
- if(!NB27MeasureDynamicIslandOrigin(card,&islandCenter,&islandSize))return;
- CGFloat islandW=islandSize.width,islandH=islandSize.height;
+ UIWindow *win=card.window;
+ if(!win)return;
+ CGRect wb=win.bounds;UIEdgeInsets safe=win.safeAreaInsets;
+ BOOL portrait=wb.size.height>=wb.size.width;
+ if(!portrait||safe.top<36.0)return;
+ CGFloat islandW=(safe.top>=50.0)?126.0:116.0;
+ CGFloat islandH=(safe.top>=50.0)?36.67:32.0;
+ CGFloat islandCY=(safe.top>=50.0)?29.33:fmax(18.0,safe.top*0.5);
+ CGPoint islandCenter=CGPointMake(CGRectGetMidX(wb),islandCY);
  CGFloat settledTop=islandCenter.y+islandH*0.5;
  CAShapeLayer *bridge=[CAShapeLayer layer];
- bridge.frame=host.bounds;
+ bridge.frame=wb;
  bridge.fillColor=[UIColor blackColor].CGColor;
- bridge.strokeColor=[UIColor colorWithWhite:1.0 alpha:0.34].CGColor;
- bridge.lineWidth=1.1;
+ bridge.strokeColor=[UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
+ bridge.lineWidth=1.2;
  bridge.shadowColor=[UIColor blackColor].CGColor;
- bridge.shadowOpacity=0.48;
- bridge.shadowRadius=7.0;
- bridge.shadowOffset=CGSizeMake(0,2.5);
- [host insertSublayer:bridge above:card.layer];
+ bridge.shadowOpacity=0.50;
+ bridge.shadowRadius=8.0;
+ bridge.shadowOffset=CGSizeMake(0,3.0);
+ [win.layer addSublayer:bridge];
  s.bridgeLayer=bridge;
  const NSUInteger steps=64;
  NSMutableArray *paths=[NSMutableArray arrayWithCapacity:steps];
  NSMutableArray *opacities=[NSMutableArray arrayWithCapacity:steps];
  for(NSUInteger i=0;i<steps;i++) {
   double p=(double)i/(steps-1);
-  double stretch=0.0,dropW=islandW*0.44,dropR=12.0,op=1.0;
+  double stretch=0.0,dropW=islandW*0.50,dropR=14.0,op=1.0;
   if(!exit) {
-   if(p<0.20) {
-    double u=p/0.20;
+   // Entrance: prominent black droplet stretches 52pt out of Dynamic Island (0..0.24),
+   // holds briefly while banner pops out, then snaps cleanly back into island (0.24..0.44).
+   if(p<0.24) {
+    double u=p/0.24;
     double ease=sin(u*M_PI_2);
-    stretch=ease*36.0;
-    dropW=islandW*(0.58-0.24*ease);
-    dropR=14.0+6.0*ease;
+    stretch=ease*52.0;
+    dropW=islandW*(0.64-0.22*ease);
+    dropR=15.0+9.0*ease;
     op=1.0;
-   } else if(p<0.38) {
-    double u=(p-0.20)/0.18;
+   } else if(p<0.44) {
+    double u=(p-0.24)/0.20;
     double retract=1.0-u*u*(3.0-2.0*u);
-    stretch=retract*36.0;
-    dropW=islandW*(0.34+0.28*(1.0-retract));
-    dropR=8.0+6.0*retract;
+    stretch=retract*52.0;
+    dropW=islandW*(0.42+0.24*(1.0-retract));
+    dropR=8.0+16.0*retract;
     op=(u<0.55)?1.0:(1.0-(u-0.55)/0.45);
    } else {
-    stretch=0.0;dropW=islandW*0.62;dropR=6.0;op=0.0;
+    stretch=0.0;dropW=islandW*0.66;dropR=6.0;op=0.0;
    }
   } else {
-   if(p<0.34) {
+   // Exit: hidden early (0..0.38), reaches down 40pt at Dynamic Island to catch banner (0.38..0.68),
+   // sucks back into island (0.68..0.96).
+   if(p<0.38) {
     stretch=0.0;dropW=islandW*0.60;dropR=6.0;op=0.0;
-   } else if(p<0.64) {
-    double u=(p-0.34)/0.30;
+   } else if(p<0.68) {
+    double u=(p-0.38)/0.30;
     double ease=u*u*(3.0-2.0*u);
-    stretch=ease*34.0;
-    dropW=islandW*(0.56-0.20*ease);
-    dropR=10.0+8.0*ease;
-    op=fmin(1.0,u/0.25);
+    stretch=ease*40.0;
+    dropW=islandW*(0.58-0.18*ease);
+    dropR=10.0+10.0*ease;
+    op=fmin(1.0,u/0.20);
    } else if(p<0.96) {
-    double u=(p-0.64)/0.32;
+    double u=(p-0.68)/0.28;
     double retract=1.0-u*u*(3.0-2.0*u);
-    stretch=retract*34.0;
-    dropW=islandW*(0.36+0.26*(1.0-retract));
-    dropR=7.0+11.0*retract;
+    stretch=retract*40.0;
+    dropW=islandW*(0.40+0.24*(1.0-retract));
+    dropR=7.0+13.0*retract;
     op=(u<0.75)?1.0:(1.0-(u-0.75)/0.25);
    } else {
     stretch=0.0;dropW=islandW*0.62;dropR=6.0;op=0.0;
@@ -508,9 +505,9 @@ static double NB27IslandSpring(double p,double elasticity) {
  return raw*(1.0-blend)+blend;
 }
 static double NB27IslandOpacityIn(double p) {
- if(p<=0.0)return 0.0;
- if(p>=0.08)return 1.0;
- double u=p/0.08;
+ if(p<=0.08)return 0.0;
+ if(p>=0.22)return 1.0;
+ double u=(p-0.08)/0.14;
  return u*u*(3.0-2.0*u);
 }
 static double NB27IslandOpacityOut(double p) {
@@ -1183,7 +1180,7 @@ __attribute__((constructor)) static void NB27Initialize(void) {
  @autoreleasepool {
   if(![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"])return;
   NB27DiagnosticReset();
-  NB27Diagnostic(@"ctor-enter",@"ver=1.0.8");
+  NB27Diagnostic(@"ctor-enter",@"ver=1.0.9");
   NSOperatingSystemVersion version=NSProcessInfo.processInfo.operatingSystemVersion;
   if(version.majorVersion<15||version.majorVersion>=18){NB27Diagnostic(@"ctor-skip",[NSString stringWithFormat:@"os=%ld",(long)version.majorVersion]);return;}
   dispatch_async(dispatch_get_main_queue(),^{
